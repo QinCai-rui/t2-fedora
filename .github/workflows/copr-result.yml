@@ -1,0 +1,111 @@
+name: Check COPR build and triage failures
+
+on:
+  workflow_call:
+    inputs:
+      package:
+        required: true
+        type: string
+      build_id:
+        required: true
+        type: number
+      revision:
+        required: true
+        type: string
+      chroot:
+        required: true
+        type: string
+    secrets:
+      CELERYROUTER_API_KEY:
+        required: false
+      CELERYROUTER_BASE_URL:
+        required: false
+      TRIAGE_GITHUB_TOKEN:
+        required: false
+
+concurrency:
+  group: copr-build-${{ inputs.build_id }}
+  cancel-in-progress: false
+
+env:
+  PACKAGE: ${{ inputs.package }}
+  BUILD_ID: ${{ inputs.build_id }}
+  REVISION: ${{ inputs.revision }}
+  CHROOT: ${{ inputs.chroot }}
+  COPR_PROJECT: ${{ vars.COPR_PROJECT }}
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    permissions:
+      contents: read
+      issues: read
+    outputs:
+      failures: ${{ steps.watch.outputs.failures }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v10.4.0
+      - name: Watch ${{ inputs.package }} build ${{ inputs.build_id }}
+        id: watch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          builds=$(jq -cn --argjson id "$BUILD_ID" --arg package "$PACKAGE" --arg revision "$REVISION" \
+            '[{$id, $package, $revision}]')
+          uv run --no-project --with copr==2.10 python .github/scripts/manage-copr.py watch "$builds"
+
+  diagnose:
+    needs: watch
+    if: ${{ !cancelled() && needs.watch.outputs.failures != '' && needs.watch.outputs.failures != '[]' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ inputs.revision }}
+          submodules: recursive
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Diagnose the failure
+        env:
+          CELERYROUTER_API_KEY: ${{ secrets.CELERYROUTER_API_KEY }}
+          CELERYROUTER_BASE_URL: ${{ secrets.CELERYROUTER_BASE_URL }}
+          MODEL: ${{ vars.CELERYROUTER_MODEL || 'gpt-6.2-sol' }}
+        run: bash .github/scripts/diagnose-copr.sh
+      - uses: actions/upload-artifact@v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: triage-${{ inputs.build_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/triage/
+          retention-days: 7
+          if-no-files-found: ignore
+
+  report:
+    needs: [watch, diagnose]
+    if: ${{ !cancelled() && needs.watch.outputs.failures != '' && needs.watch.outputs.failures != '[]' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@v8.0.2
+        continue-on-error: true
+        with:
+          name: triage-${{ inputs.build_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/triage/
+      - name: File an issue and open a PR if there is a fix
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TRIAGE_GITHUB_TOKEN: ${{ secrets.TRIAGE_GITHUB_TOKEN }}
+        run: bash .github/scripts/report-copr.sh

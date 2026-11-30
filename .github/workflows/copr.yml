@@ -1,0 +1,92 @@
+name: Publish to COPR
+
+on:
+  schedule:
+    - cron: '7,17,27,37,47,57 * * * *'
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      rebuild:
+        description: Rebuild every package whose last build has finished
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  COPR_CHROOT: fedora-45-x86_64
+  FEDORA_CI: ghcr.io/t2linux/fedora-ci@sha256:739bf87e4504b0aae4afe79d053b687d9674e8f8dd36fce3ef69fffddfd4086e
+
+jobs:
+  submit:
+    if: github.ref == 'refs/heads/main' && vars.COPR_PROJECT != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency:
+      group: copr-submit
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      issues: read
+    outputs:
+      builds: ${{ steps.submit.outputs.builds }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          submodules: recursive
+
+      - name: Update Fedora kernel and T2 patch pins
+        run: |
+          docker run --rm -v "$PWD:/repo" -w /repo "$FEDORA_CI" bash .github/scripts/update-kernel.sh
+          if ! git diff --quiet -- kernel/version kernel/linux-t2-patches; then
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git add kernel/version kernel/linux-t2-patches
+            git commit -m "build(kernel): update Fedora or T2 patch pin"
+            git push origin HEAD:refs/heads/main
+          fi
+
+      - uses: astral-sh/setup-uv@v10.4.0
+
+      - name: Submit changed packages
+        id: submit
+        env:
+          COPR_CONFIG: ${{ secrets.COPR_CONFIG }}
+          COPR_PROJECT: ${{ vars.COPR_PROJECT }}
+          GH_TOKEN: ${{ github.token }}
+          REBUILD: ${{ inputs.rebuild }}
+        run: |
+          : "${COPR_CONFIG:?COPR publishing credentials are missing}"
+          umask 077
+          mkdir -p ~/.config
+          printf '%s\n' "$COPR_CONFIG" > ~/.config/copr
+          trap 'rm -f ~/.config/copr' EXIT
+          args=()
+          if [[ $REBUILD == true ]]; then args+=(--rebuild); fi
+          uv run --no-project --with copr==2.10 python .github/scripts/manage-copr.py \
+            submit "$COPR_PROJECT" "$COPR_CHROOT" "${args[@]}"
+
+  check-build:
+    needs: submit
+    if: ${{ !cancelled() && needs.submit.outputs.builds != '' && needs.submit.outputs.builds != '[]' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        build: ${{ fromJSON(needs.submit.outputs.builds) }}
+    uses: ./.github/workflows/copr-result.yml
+    permissions:
+      contents: read
+      issues: write
+    with:
+      package: ${{ matrix.build.package }}
+      build_id: ${{ matrix.build.id }}
+      revision: ${{ matrix.build.revision }}
+      chroot: fedora-45-x86_64
+    secrets:
+      CELERYROUTER_API_KEY: ${{ secrets.CELERYROUTER_API_KEY }}
+      CELERYROUTER_BASE_URL: ${{ secrets.CELERYROUTER_BASE_URL }}
+      TRIAGE_GITHUB_TOKEN: ${{ secrets.TRIAGE_GITHUB_TOKEN }}

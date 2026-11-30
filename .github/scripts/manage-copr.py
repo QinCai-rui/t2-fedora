@@ -1,0 +1,203 @@
+import argparse
+import json
+import os
+import re
+import shlex
+import subprocess
+from pathlib import Path
+
+from copr.v3 import Client
+from copr.v3.exceptions import CoprNoResultException
+from copr.v3.helpers import wait
+
+
+COPR = "https://copr.fedorainfracloud.org"
+COMMIT = re.compile(r"[0-9a-f]{40}")
+FINISHED = {"succeeded", "failed", "skipped", "canceled"}
+FAILED = {"failed", "skipped"}
+KERNEL_MARKER = "# t2-fedora kernel "
+
+
+def git(*args):
+    return subprocess.check_output(["git", *args], text=True).strip()
+
+
+def output(name, value):
+    with open(os.environ["GITHUB_OUTPUT"], "a") as file:
+        print(f"{name}={json.dumps(value, separators=(',', ':'))}", file=file)
+
+
+def completed_reports():
+    repository = os.environ["GITHUB_REPOSITORY"]
+    titles = subprocess.check_output([
+        "gh", "api", "--paginate", f"repos/{repository}/issues?state=all&per_page=100",
+        "--jq", '.[] | select(.pull_request | not) | '
+        'select((.body // "") | contains("<!-- copr-triage-complete -->")) | .title',
+    ], text=True)
+    return set(titles.splitlines())
+
+
+def issue_title(package, build_id):
+    return f"COPR: {package} build {build_id} failed"
+
+
+def latest_builds(proxy, owner, project, chroot, repo, packages):
+    latest = {}
+    for offset in range(0, 10000, 50):
+        page = proxy.get_list(
+            owner, project,
+            pagination={"limit": 50, "offset": offset, "order": "id", "order_type": "DESC"},
+        )
+        for build in page:
+            if chroot not in build.chroots or build.project_dirname != project:
+                continue
+            name = build.source_package["name"]
+            if name and name not in packages - latest.keys():
+                continue
+            config = proxy.get_source_build_config(build.id)
+            source = config.source_dict
+            if config.source_type == "custom":
+                package = "kernel"
+                match = re.search(rf"^{KERNEL_MARKER}([0-9a-f]{{40}})$", source["script"], re.M)
+                revision = match[1] if match else ""
+            elif config.source_type == "scm" and source["clone_url"] == repo:
+                package = source["subdirectory"]
+                revision = source["committish"]
+            else:
+                continue
+            if package in packages - latest.keys() and COMMIT.fullmatch(revision or ""):
+                latest[package] = (build, revision)
+        if packages == latest.keys() or len(page) < 50:
+            return latest
+    raise RuntimeError("Could not finish reading COPR build history")
+
+
+def build_reason(package, previous, revision, rebuild):
+    if not previous:
+        return "first build"
+    build, built_revision = previous
+    if build.state not in FINISHED and built_revision == revision:
+        return None
+    if rebuild and build.state in FINISHED:
+        return "manual rebuild"
+    if built_revision == revision:
+        return None
+    if build.state in {"failed", "canceled", "skipped"}:
+        return f"new commit after {build.state} build {build.id}"
+    same_inputs = subprocess.run(
+        ["git", "diff", "--quiet", built_revision, revision, "--", package],
+        check=False,
+    ).returncode == 0
+    return None if same_inputs else "package inputs changed"
+
+
+def submit(client, args):
+    owner, project = args.project.split("/", 1)
+    if not re.fullmatch(r"[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+", args.project):
+        raise ValueError("COPR_PROJECT must be a personal owner/project name")
+    if not args.dry_run and (client.config["username"] != owner or client.config["copr_url"].rstrip("/") != COPR):
+        raise ValueError("COPR_PROJECT must belong to the Fedora COPR account in COPR_CONFIG")
+    try:
+        info = client.project_proxy.get(owner, project)
+    except CoprNoResultException:
+        if args.dry_run:
+            raise
+        info = client.project_proxy.add(
+            owner, project, [args.chroot],
+            description="Fedora kernel with T2 Mac patches and supporting packages",
+            homepage=os.environ["GITHUB_SERVER_URL"] + "/" + os.environ["GITHUB_REPOSITORY"],
+            repo_priority=80, follow_fedora_branching=False, exist_ok=True,
+        )
+    if args.chroot not in info.chroot_repos:
+        raise ValueError(f"{args.project} does not have chroot {args.chroot}")
+
+    proxy = client.build_proxy
+    revision = git("rev-parse", "HEAD")
+    repo = os.environ["GITHUB_SERVER_URL"] + "/" + os.environ["GITHUB_REPOSITORY"] + ".git"
+    # The upstream repo RPM would enable sharpenedblade/t2linux on installation.
+    packages = {"kernel"} | {
+        spec.parent.name for spec in Path(".").glob("*/*.spec")
+        if spec.parent.name != "t2linux-repos" and spec.stem == spec.parent.name
+    }
+    latest = latest_builds(proxy, owner, project, args.chroot, repo, packages)
+    builds = []
+    try:
+        reports = completed_reports() if not args.dry_run and any(
+            build.state in FAILED for build, _ in latest.values()
+        ) else set()
+        for package in sorted(packages):
+            previous = latest.get(package)
+            if previous and not args.dry_run:
+                build, built_revision = previous
+                needs_report = build.state in FAILED and issue_title(package, build.id) not in reports
+                if build.state not in FINISHED or needs_report:
+                    builds.append({"id": build.id, "package": package, "revision": built_revision})
+            reason = build_reason(package, previous, revision, args.rebuild)
+            if not reason:
+                continue
+            print(f"{package}: {reason}", flush=True)
+            if args.dry_run:
+                continue
+            options = {"chroots": [args.chroot]}
+            if package == "kernel":
+                script = Path("kernel/copr-custom-build-script.sh").read_text()
+                shebang, _, body = script.partition("\n")
+                build_revision = f"{os.environ['GITHUB_RUN_NUMBER']}.{os.environ['GITHUB_RUN_ATTEMPT']}"
+                script = (
+                    f"{shebang}\n{KERNEL_MARKER}{revision}\n"
+                    f"export SOURCE_REPO={shlex.quote(repo)}\n"
+                    f"export SOURCE_COMMIT={revision}\n"
+                    f"export T2_BUILD_REVISION={shlex.quote(build_revision)}\n"
+                    f"{body}"
+                )
+                build = proxy.create_from_custom(
+                    owner, project, script, script_chroot=args.chroot,
+                    script_builddeps="git koji rpmdevtools", script_resultdir="t2-fedora/kernel",
+                    buildopts=options,
+                )
+            else:
+                build = proxy.create_from_scm(
+                    owner, project, repo, committish=revision, subdirectory=package, buildopts=options,
+                )
+            builds.append({"id": build.id, "package": package, "revision": revision})
+            print(f"{package}: {COPR}/coprs/build/{build.id}/", flush=True)
+    finally:
+        output("builds", builds)
+
+
+def watch(client, builds):
+    proxy = client.build_proxy
+    results = wait([proxy.get(item["id"]) for item in builds], timeout=19500)
+    metadata = {item["id"]: item for item in builds}
+    failures = []
+    reports = completed_reports() if any(build.state in FAILED for build in results) else set()
+    for build in results:
+        item = metadata[build.id]
+        print(f"{item['package']}: {build.state} ({COPR}/coprs/build/{build.id}/)")
+        if build.state in FAILED and issue_title(item["package"], build.id) not in reports:
+            failures.append(item)
+    output("failures", failures)
+    if failures or any(build.state == "canceled" for build in results):
+        raise SystemExit(1)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    commands = parser.add_subparsers(dest="command", required=True)
+    submit_parser = commands.add_parser("submit")
+    submit_parser.add_argument("project")
+    submit_parser.add_argument("chroot")
+    submit_parser.add_argument("--rebuild", action="store_true")
+    submit_parser.add_argument("--dry-run", action="store_true")
+    watch_parser = commands.add_parser("watch")
+    watch_parser.add_argument("builds", type=json.loads)
+    args = parser.parse_args()
+    client = Client.create_from_config_file()
+    if args.command == "submit":
+        submit(client, args)
+    else:
+        watch(client, args.builds)
+
+
+if __name__ == "__main__":
+    main()

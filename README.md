@@ -1,38 +1,55 @@
-# t2linux-fedora-kernel
+# Fedora kernel for T2 Macs
 
-Patched kernel and supporting packages for hardware enablement on t2 macs. Binary packages are available from [copr](https://copr.fedorainfracloud.org/coprs/sharpenedblade/t2linux). You can also download and install the `copr-sharpenedblade-t2linux-release` package.
+This project builds a patched kernel and supporting packages for Intel Macs with
+the Apple T2 Security Chip. Packages target Fedora 45 on x86_64. See the
+[T2 Linux hardware support matrix](https://wiki.t2linux.org/state/) for
+model-specific support.
 
-The internal ssd, camera, mic, and the keyboard/trackpad work out of the box. WiFi and Bluetooth might work with some extra steps. Read [the wiki](https://wiki.t2linux.org/state/) for information about the latest hardware support.
+## Installation
 
-This kernel is usually at the same version as the stable Fedora kernel. It is currently built for Fedora 41.
+To install Fedora, follow the
+[T2 Linux Fedora installation guide](https://wiki.t2linux.org/distributions/fedora/installation/).
+For Wi-Fi and Bluetooth firmware, see the
+[T2 Linux firmware guide](https://wiki.t2linux.org/guides/wifi/).
 
-## Instalation
-
-Download the live ISO from [here](https://github.com/t2linux/fedora-iso). Follow the [installation guide](https://wiki.t2linux.org/distributions/fedora/installation/).
-
-## WiFi/Bluetooth
-
-Follow the [firmware guide](https://wiki.t2linux.org/guides/wifi/).
-
-## Building from source
-
-Clone this repo locally:
+For an existing Fedora 45 installation, check the
+[Fedora COPR project](https://copr.fedorainfracloud.org/coprs/celery/t2-fedora/)
+for a successful build before enabling the repository:
 
 ```bash
-git clone --recursive --depth 1 https://github.com/t2linux/fedora t2-fedora
+sudo dnf copr enable celery/t2-fedora
+```
+
+## Build from source
+
+Clone the repository and its patch submodule:
+
+```bash
+git clone --recursive https://github.com/QinCai-rui/t2-fedora.git
 cd t2-fedora
 ```
 
-Then run the build container, which has dependencies already installed. The packages will be in `builddir`. If you want to only build a specific package, pass its name as a argument to this command:
+Build the kernel with Podman:
 
 ```bash
-podman run --privileged -it -v "$PWD":/repo ghcr.io/t2linux/fedora-ci:44 /repo/build-packages.sh
+podman run --rm --privileged -v "$PWD":/repo:z ghcr.io/t2linux/fedora-ci:45 /repo/build-packages.sh kernel
 ```
+
+The build writes its output to `builddir/`. To build a supporting package, replace
+`kernel` with the name of the directory that contains its RPM spec file.
+
+## Kernel updates
+
+Builds track stable Fedora kernel updates and pin the
+[T2 patch set](https://github.com/QinCai-rui/linux-t2-patches) to a specific
+commit. A new kernel series requires patches for that series. If a build fails,
+its GitHub issue links to the COPR build log.
 
 ## Credits
 
-This kernel was heavily inspired by [mikeeq/mbp-fedora-kernel](https://github.com/mikeeq/mbp-fedora-kernel). The patches are from the [t2linux](https://t2linux.org) project and created by [everyone that contributed to to it](https://github.com/t2linux/linux-t2-patches/graphs/contributors).
+This project draws on
+[mikeeq/mbp-fedora-kernel](https://github.com/mikeeq/mbp-fedora-kernel) and the
+work of the [T2 Linux patch contributors](https://github.com/t2linux/linux-t2-patches/graphs/contributors).
 
-## Disclaimer
-
-This project is not officially provided or supported by the Fedora Project. The official Fedora software is available at [https://fedoraproject.org/](https://fedoraproject.org/). This project is not related to Fedora in any way.
+This is an independent project. The Fedora Project does not provide or support
+these packages.

@@ -1,19 +1,34 @@
 #!/usr/bin/bash
-set -e
+set -eo pipefail
 
-KERNEL_VERSION=$(cat ./version)
+KERNEL_VERSION=${KERNEL_VERSION:-$(cat ./version)}
+[[ $KERNEL_VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+-[0-9]+\.fc[0-9]+$ ]] || exit 2
+kernel_dir=$PWD
+buildid=.t2
+if [[ -n ${T2_BUILD_REVISION:-} ]]; then
+  [[ $T2_BUILD_REVISION =~ ^[1-9][0-9]*\.[1-9][0-9]*$ ]] || exit 2
+  buildid+=.$T2_BUILD_REVISION
+fi
 
-cd "$sourcedir"
+cd "${sourcedir:?Set sourcedir to the source output directory}"
 koji download-build --quiet --arch=src "kernel-$KERNEL_VERSION"
 rpmdev-extract -q "kernel-$KERNEL_VERSION.src.rpm"
 mv -n "kernel-$KERNEL_VERSION.src"/* .
 rm -r "kernel-$KERNEL_VERSION.src.rpm" "kernel-$KERNEL_VERSION.src"
 
-# Set buildid to .t2
-sed -i 's/# define buildid .local/%define buildid .t2/g' "kernel.spec"
-
-# Bump release
-sed -i 's/%define specrelease 300/%define specrelease 310/g' "kernel.spec"
+# Fail at source preparation if Fedora moves a marker this recipe relies on.
+for marker in \
+  '# define buildid .local' \
+  'Patch1: patch-%{patchversion}-redhat.patch' \
+  'ApplyOptionalPatch patch-%{patchversion}-redhat.patch'; do
+  grep -Fxq "$marker" kernel.spec || {
+    printf 'Missing Fedora kernel.spec marker: %s\n' "$marker" >&2
+    exit 1
+  }
+done
+sed -i "s/^# define buildid .local$/%define buildid $buildid/" kernel.spec
+read -r fedora_release < <(sed -nE 's/^%define specrelease ([0-9]+)%\{.*/\1/p' kernel.spec)
+sed -i "s/^%define specrelease $fedora_release%/%define specrelease $((fedora_release + 10))%/" kernel.spec
 
 # Disable debug kernels
 sed -i "/%define with_debug /c %define with_debug 0" "kernel.spec"
@@ -58,9 +73,13 @@ for file in kernel-*-fedora.config; do
   write_kconfig_to_file '# CONFIG_MFD_MACSMC_CORE is not set' "$file"
 done
 
-readarray -t extra_config < linux-t2-patches/extra_config
+readarray -t extra_config < "$kernel_dir/linux-t2-patches/extra_config"
 for config in "${extra_config[@]}"; do
-  [[ -z "$config" ]] && continue
+  [[ "$config" =~ ^[[:space:]]*$ ]] && continue
+  if [[ ! $config =~ ^CONFIG_[A-Z0-9_]+= && ! $config =~ ^\#\ CONFIG_[A-Z0-9_]+\ is\ not\ set$ ]]; then
+    printf 'Invalid T2 kernel config line: %s\n' "$config" >&2
+    exit 1
+  fi
   set_kconfig_x86_64 "$config"
 done
 
@@ -209,4 +228,6 @@ set_kconfig_x86_64 'CONFIG_DVB_TDA665x=m'
 set_kconfig_x86_64 'CONFIG_DVB_DRX39XYJ=m'
 set_kconfig_x86_64 'CONFIG_DVB_SP2=m'
 
-cat "linux-t2-patches"/*.patch > "t2linux-combined.patch"
+export LC_ALL=C
+cat "$kernel_dir"/linux-t2-patches/*.patch > t2linux-combined.patch
+git apply --stat t2linux-combined.patch >/dev/null

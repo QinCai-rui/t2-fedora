@@ -1,83 +1,71 @@
 name: Build
+
 on:
   pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  FEDORA_CI: ghcr.io/t2linux/fedora-ci@sha256:739bf87e4504b0aae4afe79d053b687d9674e8f8dd36fce3ef69fffddfd4086e
 
 jobs:
-  checks:
-    runs-on: ubuntu-latest
-    steps:
-      - name: "Checkout"
-        uses: actions/checkout@v4
-
-      - name: "Lint"
-        run: |
-          docker run \
-            --quiet \
-            -v "$PWD":/repo \
-            ghcr.io/t2linux/fedora-ci:41 \
-            /repo/lint.sh
-
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 180
     steps:
-
-      - name: "Checkout"
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
         with:
-          submodules: recursive
           fetch-depth: 0
+          submodules: recursive
+          persist-credentials: false
 
-      - name: Get changed files
-        id: changed-files
-        uses: tj-actions/changed-files@v44
-        with:
-          base_sha: ${{ steps.branch-name.outputs.base_ref_branch }} 
-          files: |
-            kernel/*
-            t2linux-repos/*
-            t2linux-audio/*
-            t2linux-config/*
-            rust-arraydeque/*
-            rust-nonempty/*
-            rust-rust-ini0.20/*
-            t2fanrd/*
-            t2linux-scripts/*
-            t2linux-release/*
-            t2-touchid/*
-          dir_names: "true"
-
-      - name: "Increase Disk Space"
-        if: contains(steps.changed-files.outputs.modified_files, 'kernel')
+      - name: Check build scripts
         run: |
-          sudo rm -rf /usr/share/dotnet
-          sudo rm -rf /usr/local/lib/android
-          sudo rm -rf /opt/ghc
-          sudo rm -rf /opt/hostedtoolcache/CodeQL
-          sudo docker image prune --all --force
-          sudo rm -rf /home/linuxbrew
-          sudo apt-get remove -y --purge fonts-noto-color-emoji subversion \
-              sshpass g++ gcc gnupg2 imagemagick jq libmagic-dev \
-              libmagickcore-dev	libmagickwand-dev	libssl-dev \
-              mercurial openssh-client p7zip-full	ftp bison
-          sudo apt-get autoremove -y
+          for script in ./*.sh kernel/*.sh .github/scripts/*.sh; do
+            bash -n "$script"
+          done
+          python -m py_compile .github/scripts/manage-copr.py
 
-      - name: "Build"
-        if: steps.changed-files.outputs.any_changed == 'true'
-        run: |
-          CHANGED_PACKAGES=( $(for c in ${CHANGES[@]}; do cut -d/ -f1<<<$c; done | sort -u) )
-          docker run \
-            --privileged \
-            -v "$PWD":/repo \
-            ghcr.io/t2linux/fedora-ci:43 \
-            /repo/build-packages.sh "${CHANGED_PACKAGES[@]}"
+      - name: Find changed packages
+        id: packages
         env:
-          CHANGES: ${{ steps.changed-files.outputs.all_changed_files }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git diff --name-only --no-renames -z "$BASE" HEAD > "$RUNNER_TEMP/changed-files"
+          packages=()
+          if ! git diff --quiet "$BASE" HEAD -- build-packages.sh; then
+            packages=(all)
+          else
+            declare -A changed=()
+            while IFS= read -r -d '' path; do
+              package=${path%%/*}
+              if [[ $path == .gitmodules ]]; then package=kernel; fi
+              if [[ $package == kernel || -f "$package/$package.spec" ]]; then
+                changed["$package"]=1
+              fi
+            done < "$RUNNER_TEMP/changed-files"
+            packages=("${!changed[@]}")
+          fi
+          printf 'list=%s\n' "${packages[*]}" >> "$GITHUB_OUTPUT"
 
-      - name: "Upload Artifact"
-        if: '!cancelled()'
-        uses: actions/upload-artifact@v4
+      - name: Free disk space for the kernel
+        if: contains(steps.packages.outputs.list, 'kernel') || steps.packages.outputs.list == 'all'
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+
+      - name: Build the RPMs
+        if: steps.packages.outputs.list != ''
+        env:
+          PACKAGES: ${{ steps.packages.outputs.list }}
+        run: |
+          read -r -a packages <<< "$PACKAGES"
+          docker run --rm --privileged -v "$PWD:/repo" "$FEDORA_CI" \
+            /repo/build-packages.sh "${packages[@]}"
+
+      - uses: actions/upload-artifact@v7.0.2
+        if: ${{ !cancelled() && steps.packages.outputs.list != '' }}
         with:
-          name: results
-          path: |
-            builddir/results/default/*
-            !builddir/results/default/repodata
+          name: rpm-results
+          path: builddir/results/
+          if-no-files-found: ignore
