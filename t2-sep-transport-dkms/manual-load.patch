@@ -1,0 +1,5 @@
+--- a/src/t2_sep_transport.c
++++ b/src/t2_sep_transport.c
+@@ -1177 +1177 @@
+-MODULE_DEVICE_TABLE(pci, t2_sep_ids);
++/* The Touch ID unlock helper loads this driver explicitly. */
