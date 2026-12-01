@@ -2,7 +2,7 @@
 set -e
 
 if [ "$1" == "all" ]; then
-    packages=( "t2linux-config" "t2linux-audio" "kernel" "rust-arraydeque" "rust-nonempty" "rust-rust-ini0.20" "t2fanrd" "t2linux-scripts" "t2linux-release" "t2-touchid" )
+    packages=( "t2linux-config" "t2linux-audio" "kernel" "rust-arraydeque" "rust-nonempty" "rust-rust-ini0.20" "t2fanrd" "t2linux-scripts" "t2linux-release" "t2-touchid" "t2-sep-transport-dkms" )
 else
     packages=( "$@" )
 fi

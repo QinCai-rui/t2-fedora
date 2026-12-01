@@ -47,16 +47,17 @@ if ! /usr/bin/dkms status "$module" | grep -q .; then
     /usr/bin/dkms add "$module" || exit $?
 fi
 
-set --
+found_headers=0
+status=0
 for tree in /lib/modules/*; do
     [ -f "$tree/build/Makefile" ] || continue
-    set -- "$@" -k "${tree##*/}"
+    found_headers=1
+    /usr/bin/dkms install "$module" -k "${tree##*/}" || status=1
 done
-if [ "$#" -gt 0 ]; then
-    /usr/bin/dkms install "$module" "$@"
-else
+if [ "$found_headers" -eq 0 ]; then
     echo "No matching kernel-devel packages found. DKMS registered $module for a later build."
 fi
+exit "$status"
 
 %preun
 # Drop this exact version before RPM removes its source. The new version is
