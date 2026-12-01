@@ -1,5 +1,5 @@
-%global forgeurl https://github.com/sharpenedblade/T2FanRD
-%global commit 4b5439ad0c0f37485d0bff0cc7c4a049a72f8982
+%global forgeurl https://github.com/QinCai-rui/T2FanRD
+%global commit d6dd54b6733aa84094b079f7495c2afd733e07c0
 %forgemeta -iv
 
 %bcond_without check
@@ -11,7 +11,7 @@
 
 Name:           t2fanrd
 Version:        0.1.2
-Release:        2%{?dist}
+Release:        3%{?dist}
 Summary:        Simple Fan Daemon for T2 Macs
 
 SourceLicense:  GPL-3.0-or-later

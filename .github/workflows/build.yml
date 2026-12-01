@@ -46,6 +46,9 @@ jobs:
                 changed["$package"]=1
               fi
             done < "$RUNNER_TEMP/changed-files"
+            if [[ -n ${changed[t2fanrd]:-} ]]; then
+              changed[rust-nonempty]=1
+            fi
             packages=("${!changed[@]}")
           fi
           printf 'list=%s\n' "${packages[*]}" >> "$GITHUB_OUTPUT"
