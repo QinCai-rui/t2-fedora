@@ -114,10 +114,9 @@ def submit(client, args):
     proxy = client.build_proxy
     revision = git("rev-parse", "HEAD")
     repo = os.environ["GITHUB_SERVER_URL"] + "/" + os.environ["GITHUB_REPOSITORY"] + ".git"
-    # The upstream repo RPM would enable sharpenedblade/t2linux on installation.
     packages = {"kernel"} | {
         spec.parent.name for spec in Path(".").glob("*/*.spec")
-        if spec.parent.name != "t2linux-repos" and spec.stem == spec.parent.name
+        if spec.stem == spec.parent.name
     }
     latest = latest_builds(proxy, owner, project, args.chroot, repo, packages)
     nonempty = latest.get("rust-nonempty")
