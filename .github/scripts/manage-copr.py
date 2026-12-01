@@ -120,6 +120,9 @@ def submit(client, args):
         if spec.parent.name != "t2linux-repos" and spec.stem == spec.parent.name
     }
     latest = latest_builds(proxy, owner, project, args.chroot, repo, packages)
+    nonempty = latest.get("rust-nonempty")
+    nonempty_id = nonempty[0].id if nonempty else None
+    nonempty_state = nonempty[0].state if nonempty else None
     builds = []
     try:
         reports = completed_reports() if not args.dry_run and any(
@@ -135,10 +138,19 @@ def submit(client, args):
             reason = build_reason(package, previous, revision, args.rebuild)
             if not reason:
                 continue
+            if package == "t2fanrd" and nonempty_state in FINISHED - {"succeeded"}:
+                print("t2fanrd: waiting for a successful rust-nonempty build", flush=True)
+                continue
             print(f"{package}: {reason}", flush=True)
+            if package == "rust-nonempty":
+                nonempty_state = "pending"
             if args.dry_run:
                 continue
             options = {"chroots": [args.chroot]}
+            # The sorted order submits rust-nonempty first. Its 0.10 RPM is a
+            # generated build dependency of t2fanrd on Fedora 45.
+            if package == "t2fanrd" and nonempty_id is not None and nonempty_state not in FINISHED:
+                options["after_build_id"] = nonempty_id
             if package == "kernel":
                 script = Path("kernel/copr-custom-build-script.sh").read_text()
                 shebang, _, body = script.partition("\n")
@@ -159,6 +171,8 @@ def submit(client, args):
                 build = proxy.create_from_scm(
                     owner, project, repo, committish=revision, subdirectory=package, buildopts=options,
                 )
+            if package == "rust-nonempty":
+                nonempty_id = build.id
             builds.append({"id": build.id, "package": package, "revision": revision})
             print(f"{package}: {COPR}/coprs/build/{build.id}/", flush=True)
     finally:
