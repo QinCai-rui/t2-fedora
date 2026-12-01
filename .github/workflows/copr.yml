@@ -40,13 +40,20 @@ jobs:
           submodules: recursive
 
       - name: Update Fedora kernel and T2 patch pins
+        run: docker run --rm -v "$PWD:/repo" -w /repo "$FEDORA_CI" bash .github/scripts/update-kernel.sh
+
+      - name: Update the fan daemon pin
+        continue-on-error: true
+        run: bash .github/scripts/update-fan.sh
+
+      - name: Commit updated package pins
         run: |
-          docker run --rm -v "$PWD:/repo" -w /repo "$FEDORA_CI" bash .github/scripts/update-kernel.sh
-          if ! git diff --quiet -- kernel/version kernel/linux-t2-patches; then
+          paths=(kernel/version kernel/linux-t2-patches t2fanrd/t2fanrd.spec)
+          if ! git diff --quiet -- "${paths[@]}"; then
             git config user.name 'github-actions[bot]'
             git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-            git add kernel/version kernel/linux-t2-patches
-            git commit -m "build(kernel): update Fedora or T2 patch pin"
+            git add -- "${paths[@]}"
+            git commit -m "build: update package source pins"
             git push origin HEAD:refs/heads/main
           fi
 
