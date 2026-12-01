@@ -52,7 +52,20 @@ case "$1" in
     mkdir "$RUNNER_TEMP/fan-src"
     git archive "$TREE" | tar -x -C "$RUNNER_TEMP/fan-src"
     cd "$RUNNER_TEMP/fan-src"
-    cargo test --release --locked
+    results="$RUNNER_TEMP/fan-tests.log"
+    cargo test --release --locked | tee "$results"
+    # A manifest or source change can make Cargo pass without running these tests.
+    for test in \
+      cpu_spinup::tests::one_second_at_100_does_not_move_a_steady_median \
+      cpu_spinup::tests::median_follows_the_majority_of_the_window_in_both_directions \
+      cpu_spinup::tests::sustained_100_moves_the_median_normally \
+      fan_controller::tests::fan_ramps_from_current_rpm_and_releases_full_speed_gradually
+    do
+      if ! grep -Fxq "test $test ... ok" "$results"; then
+        echo "::error::The release tests did not pass $test"
+        exit 1
+      fi
+    done
     ;;
   publish)
     fetch_candidate
@@ -61,7 +74,7 @@ case "$1" in
       echo 'T2FanRD main has advanced. The next run will review the new merge.'
       exit 0
     fi
-    branch="sync/upstream-$UPSTREAM"
+    branch="sync/upstream-${UPSTREAM:0:12}-${BASE:0:12}"
     existing=$(gh api "repos/$FAN_REPO/pulls?state=all&head=${FAN_REPO%%/*}:$branch" --jq '.[0].html_url // empty')
     if [[ -n $existing ]]; then
       echo "Upstream revision already has a pull request: $existing"
