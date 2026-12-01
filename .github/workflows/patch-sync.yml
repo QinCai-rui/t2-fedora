@@ -94,6 +94,9 @@ jobs:
     if: ${{ !cancelled() && needs.check.outputs.upstream != '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -106,10 +109,19 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Push the checked merge or open a PR
+        id: publish
         env:
           GH_TOKEN: ${{ secrets.TRIAGE_GITHUB_TOKEN }}
+          MODEL: ${{ vars.CELERYROUTER_MODEL || 'gpt-6.2-sol' }}
           BASE: ${{ needs.check.outputs.base }}
           UPSTREAM: ${{ needs.check.outputs.upstream }}
           TESTED_TREE: ${{ needs.check.outputs.tree }}
           APPROVED: ${{ needs.check.outputs.approved }}
         run: bash .github/scripts/sync-patches.sh publish
+      - name: Report upstream changes outside the patch data
+        if: steps.publish.outputs.report == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MODEL: ${{ vars.CELERYROUTER_MODEL || 'gpt-6.2-sol' }}
+          UPSTREAM: ${{ needs.check.outputs.upstream }}
+        run: bash .github/scripts/sync-patches.sh report
