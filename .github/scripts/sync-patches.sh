@@ -6,11 +6,17 @@ upstream_repo=https://github.com/t2linux/linux-t2-patches
 
 if [[ $1 == report ]]; then
   title="Review upstream T2 patches (${UPSTREAM:0:12})"
+  detail='The update changes files outside the supported patch data or changes a version file to an unsupported format.'
+  if [[ $REPORT == push ]]; then
+    detail='GitHub did not accept the review branch. See the publishing step for details.'
+  fi
   titles=$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues?state=all&per_page=100" \
     --jq '.[] | select(.pull_request | not) | .title')
   if ! grep -Fxq "$title" <<< "$titles"; then
     gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body-file - <<EOF
-The patch sync workflow did not publish [upstream revision \`$UPSTREAM\`]($upstream_repo/commit/$UPSTREAM) to [$PATCH_REPO]($GITHUB_SERVER_URL/$PATCH_REPO). The update changes files outside the supported patch data or changes a version file to an unsupported format.
+The patch sync workflow did not publish [upstream revision \`$UPSTREAM\`]($upstream_repo/commit/$UPSTREAM) to [$PATCH_REPO]($GITHUB_SERVER_URL/$PATCH_REPO).
+
+$detail
 
 [Review the workflow run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID).
 
@@ -38,6 +44,13 @@ patch_data_only() {
   [[ $version =~ ^KVER=[0-9]+\.[0-9]+(\.[0-9]+|-rc[0-9]+)?$ ]] || return 1
   apfs_version=$(git -C "$patches" show "$after:apfs_ver") || return 1
   [[ $apfs_version =~ ^CURRENT_HASH=[0-9a-f]{40}$'\n'RELEASE_VER=[0-9][0-9.-]*$ ]]
+}
+
+require_patch_token() {
+  if [[ -z ${GH_TOKEN:-} ]]; then
+    echo '::error::The patch sync workflow has no write credentials.'
+    exit 1
+  fi
 }
 
 git -C "$patches" config user.name 'github-actions[bot]'
@@ -78,11 +91,8 @@ if [[ $1 == plan ]]; then
   exit 0
 fi
 
-[[ -n ${GH_TOKEN:-} ]] || {
-  echo '::error::The patch sync workflow has no write credentials.'
-  exit 1
-}
 if [[ $APPROVED == true && -n $tree && $tree == "$TESTED_TREE" ]] && patch_data_only "$BASE" "$tree"; then
+  require_patch_token
   git -C "$patches" commit -m "merge: sync T2 patches from upstream"
   gh auth setup-git
   git -C "$patches" push origin HEAD:refs/heads/main
@@ -91,19 +101,15 @@ fi
 
 common=$(git -C "$patches" merge-base "$BASE" "$UPSTREAM")
 if ! patch_data_only "$common" "$UPSTREAM"; then
-  echo 'report=true' >> "$GITHUB_OUTPUT"
+  echo 'report=patch-data' >> "$GITHUB_OUTPUT"
   exit 0
 fi
 
-# Keep upstream ancestry and conflicts visible while preserving this repository's
-# workflow files. Skip push and PR workflows for the unapproved snapshot.
-review_tree=$(
-  export GIT_INDEX_FILE="$RUNNER_TEMP/patch-review-index"
-  git -C "$patches" read-tree "$UPSTREAM"
-  git -C "$patches" reset --quiet "$BASE" -- .github
-  git -C "$patches" write-tree
-)
-branch="sync/upstream-${UPSTREAM:0:12}-${review_tree:0:12}"
+require_patch_token
+# Keep the actual conflicts visible in GitHub. The snapshot uses the upstream
+# tree without copying any files from downstream main.
+review_tree=$(git -C "$patches" rev-parse "$UPSTREAM^{tree}")
+branch="sync/upstream-$UPSTREAM"
 existing=$(gh api -X GET "repos/$PATCH_REPO/pulls" \
   -f "head=${PATCH_REPO%%/*}:$branch" -f base=main -f state=all --jq '.[0].html_url // empty')
 if [[ -n $existing ]]; then
@@ -116,10 +122,14 @@ if [[ -z $head ]]; then
   commit=$(git -C "$patches" commit-tree "$review_tree" -p "$UPSTREAM" \
     -m "Review upstream T2 patches ${UPSTREAM:0:12} [skip ci]")
   gh auth setup-git
-  git -C "$patches" push --force-with-lease="refs/heads/$branch:" origin "$commit:refs/heads/$branch"
+  if ! git -C "$patches" push --force-with-lease="refs/heads/$branch:" origin "$commit:refs/heads/$branch"; then
+    echo 'report=push' >> "$GITHUB_OUTPUT"
+    exit 0
+  fi
 else
   git -C "$patches" fetch --no-tags origin "$head"
-  [[ $(git -C "$patches" show -s --format='%T %P' "$head") == "$review_tree $UPSTREAM" ]]
+  [[ $(git -C "$patches" show -s --format='%T %P %s' "$head") \
+    == "$review_tree $UPSTREAM Review upstream T2 patches ${UPSTREAM:0:12} [skip ci]" ]]
 fi
 
 {
@@ -127,7 +137,7 @@ fi
     "${UPSTREAM:0:12}" "$upstream_repo" "$UPSTREAM"
   printf 'The patch sync workflow could not approve this update. [Review the workflow results](%s/%s/actions/runs/%s).\n' \
     "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID"
-  printf '\nUse a merge commit to keep the upstream history. The review branch keeps the downstream workflow files. GitHub skips automatic CI on the snapshot commit.\n'
+  printf '\nUse a merge commit to keep the upstream history. GitHub skips automatic CI on the initial review commit. If you resolve conflicts or push a fix, the usual checks can run on your changes.\n'
   printf '\n---\n<sub>*Posted on behalf of celery by %s in OpenCode*</sub>\n' "${MODEL:-gpt-6.2-sol}"
 } > "$RUNNER_TEMP/patch-sync-pr.md"
 gh api "repos/$PATCH_REPO/pulls" -f "head=$branch" -f base=main \

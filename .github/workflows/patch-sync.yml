@@ -118,10 +118,11 @@ jobs:
           TESTED_TREE: ${{ needs.check.outputs.tree }}
           APPROVED: ${{ needs.check.outputs.approved }}
         run: bash .github/scripts/sync-patches.sh publish
-      - name: Report upstream changes outside the patch data
-        if: steps.publish.outputs.report == 'true'
+      - name: Report changes that need manual review
+        if: steps.publish.outputs.report != ''
         env:
           GH_TOKEN: ${{ github.token }}
           MODEL: ${{ vars.CELERYROUTER_MODEL || 'gpt-6.2-sol' }}
+          REPORT: ${{ steps.publish.outputs.report }}
           UPSTREAM: ${{ needs.check.outputs.upstream }}
         run: bash .github/scripts/sync-patches.sh report
