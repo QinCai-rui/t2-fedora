@@ -34,15 +34,19 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           git diff --name-only --no-renames -z "$BASE" HEAD > "$RUNNER_TEMP/changed-files"
+          recovery=false
           packages=()
           if ! git diff --quiet "$BASE" HEAD -- build-packages.sh; then
             packages=(all)
+            recovery=true
           else
             declare -A changed=()
             while IFS= read -r -d '' path; do
               package=${path%%/*}
               if [[ $path == .gitmodules ]]; then package=kernel; fi
-              if [[ $package == kernel || -f "$package/$package.spec" ]]; then
+              if [[ $package == t2-touchid-recovery || $path == .github/workflows/build.yml ]]; then
+                recovery=true
+              elif [[ $package == kernel || -f "$package/$package.spec" ]]; then
                 changed["$package"]=1
               fi
             done < "$RUNNER_TEMP/changed-files"
@@ -52,6 +56,25 @@ jobs:
             packages=("${!changed[@]}")
           fi
           printf 'list=%s\n' "${packages[*]}" >> "$GITHUB_OUTPUT"
+          printf 'recovery=%s\n' "$recovery" >> "$GITHUB_OUTPUT"
+
+      - name: Build the Touch ID recovery trial
+        if: steps.packages.outputs.recovery == 'true'
+        run: |
+          docker run --rm -v "$PWD/t2-touchid-recovery:/src:ro" "$FEDORA_CI" bash -euo pipefail -c '
+            topdir=$(mktemp -d)
+            mkdir "$topdir/SOURCES"
+            cp /src/* "$topdir/SOURCES/"
+            cd "$topdir"
+            headers=kernel-devel-7.3.6-310.t2.6.1.fc45.x86_64.rpm
+            curl -fsSL --retry 3 -o "$headers" \
+              "https://download.copr.fedorainfracloud.org/results/celery/t2-fedora/fedora-45-x86_64/11414013-kernel/$headers"
+            printf "92fe67bebcff1f95fe64f62539010702937e0b16ffe30bb78349886f7855bf13  %s\n" "$headers" | sha256sum --check
+            dnf -y --setopt=install_weak_deps=False install "./$headers" gcc make elfutils-libelf-devel
+            spec=$topdir/SOURCES/t2-touchid-recovery.spec
+            spectool -g -C "$topdir/SOURCES" "$spec"
+            rpmbuild -ba --define "_topdir $topdir" "$spec"
+          '
 
       - name: Free disk space for the kernel
         if: contains(steps.packages.outputs.list, 'kernel') || steps.packages.outputs.list == 'all'
