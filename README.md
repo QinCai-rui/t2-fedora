@@ -41,8 +41,8 @@ Touch ID recovery trial uses a separate build in PR CI.
 
 ## Touch ID recovery trial
 
-The [opt-in Touch ID recovery package](t2-touchid-recovery/README.md) imports a
-macOS keybag and restores access to an enrolled fingerprint after a lockout.
+The [opt-in `t2-touchid-setup` package](t2-touchid-setup/README.md) guides you
+through importing a macOS keybag and enabling Touch ID lockout recovery.
 
 ## Kernel updates
 

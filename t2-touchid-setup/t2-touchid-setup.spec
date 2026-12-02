@@ -4,9 +4,9 @@
 %global module_dir %{_prefix}/lib/t2-touchid-recovery/modules/%{kernel_release}
 %global debug_package %{nil}
 
-Name:           t2-touchid-recovery
+Name:           t2-touchid-setup
 Version:        0.1
-Release:        2%{?dist}
+Release:        3%{?dist}
 Summary:        Opt-in Touch ID lockout recovery for Apple T2 Macs
 License:        GPL-2.0-only
 URL:            https://github.com/jmurth1234/t2-touchid-linux
@@ -20,6 +20,7 @@ Source6:        t2-touchid-recovery-notify.service
 Source7:        org.t2linux.touchid-recovery.policy
 Source8:        README.md
 Source9:        service-guard
+Source10:       t2-touchid-setup
 Patch0:         active-trial.patch
 ExclusiveArch:  x86_64
 
@@ -39,9 +40,12 @@ Requires:       util-linux-core
 Requires:       kdialog
 Requires:       libnotify
 Requires:       python3
+Provides:       t2-touchid-recovery = %{version}-%{release}
+Obsoletes:      t2-touchid-recovery < %{version}-%{release}
 
 %description
 Import an encrypted macOS keybag and unlock Touch ID after a confirmed lockout.
+The interactive t2-touchid-setup command guides USB transfer and activation.
 The experimental transport only loads when an administrator activates it.
 Requires a KaiT2en bridge that includes the macOS UID in keybag lockout events.
 
@@ -54,6 +58,7 @@ cp -p %{SOURCE8} README.fedora.md
 %{__cc} %{build_cflags} -Wall -Wextra -Werror %{build_ldflags} -o src/t2-aks-tool src/t2-aks-tool.c
 
 %install
+install -Dm0755 %{SOURCE10} %{buildroot}%{_bindir}/t2-touchid-setup
 install -Dm0755 %{SOURCE1} %{buildroot}%{_bindir}/t2-touchid-keybag
 install -Dm0755 %{SOURCE2} %{buildroot}%{_bindir}/t2-touchid-recovery-enable
 install -Dm0755 %{SOURCE3} %{buildroot}%{recovery_libexec}/unlock
@@ -70,6 +75,7 @@ install -dm0700 %{buildroot}%{_localstatedir}/lib/t2-touchid-recovery
 %files
 %license LICENSE
 %doc README.fedora.md
+%{_bindir}/t2-touchid-setup
 %{_bindir}/t2-touchid-keybag
 %{_bindir}/t2-touchid-recovery-enable
 %{recovery_libexec}/
@@ -81,6 +87,9 @@ install -dm0700 %{buildroot}%{_localstatedir}/lib/t2-touchid-recovery
 %attr(0700,root,root) %dir %{_localstatedir}/lib/t2-touchid-recovery
 
 %changelog
+* Wed Dec 02 2026 T2 Fedora contributors - 0.1-3
+- Guide USB transfer, keybag import, and trial activation from the terminal.
+
 * Wed Dec 02 2026 T2 Fedora contributors - 0.1-2
 - Verify the exported macOS account and use both keybag handles on retry.
 

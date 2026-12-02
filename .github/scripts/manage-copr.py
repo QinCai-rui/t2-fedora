@@ -116,7 +116,7 @@ def submit(client, args):
     repo = os.environ["GITHUB_SERVER_URL"] + "/" + os.environ["GITHUB_REPOSITORY"] + ".git"
     packages = {"kernel"} | {
         spec.parent.name for spec in Path(".").glob("*/*.spec")
-        if spec.stem == spec.parent.name and spec.stem != "t2-touchid-recovery"
+        if spec.stem == spec.parent.name and spec.stem != "t2-touchid-setup"
     }
     latest = latest_builds(proxy, owner, project, args.chroot, repo, packages)
     nonempty = latest.get("rust-nonempty")

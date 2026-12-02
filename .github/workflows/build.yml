@@ -27,7 +27,7 @@ jobs:
 
       - name: Check build scripts
         run: |
-          for script in ./*.sh kernel/*.sh .github/scripts/*.sh; do
+          for script in ./*.sh kernel/*.sh .github/scripts/*.sh t2-touchid-setup/t2-touchid-{setup,keybag}; do
             bash -n "$script"
           done
           python -m py_compile .github/scripts/manage-copr.py
@@ -48,7 +48,7 @@ jobs:
             while IFS= read -r -d '' path; do
               package=${path%%/*}
               if [[ $path == .gitmodules ]]; then package=kernel; fi
-              if [[ $package == t2-touchid-recovery || $path == .github/workflows/build.yml ]]; then
+              if [[ $package == t2-touchid-setup || $path == .github/workflows/build.yml ]]; then
                 recovery=true
               elif [[ $package == kernel || -f "$package/$package.spec" ]]; then
                 changed["$package"]=1
@@ -65,10 +65,10 @@ jobs:
       - name: Build the Touch ID recovery trial
         if: steps.packages.outputs.recovery == 'true'
         run: |
-          mkdir -p "$RUNNER_TEMP/touchid-recovery-rpms"
+          mkdir -p "$RUNNER_TEMP/touchid-setup-rpms"
           docker run --rm \
-            -v "$PWD/t2-touchid-recovery:/src:ro" \
-            -v "$RUNNER_TEMP/touchid-recovery-rpms:/out" \
+            -v "$PWD/t2-touchid-setup:/src:ro" \
+            -v "$RUNNER_TEMP/touchid-setup-rpms:/out" \
             "$FEDORA_CI" bash -euo pipefail -c '
             topdir=$(mktemp -d)
             mkdir "$topdir/SOURCES"
@@ -79,7 +79,7 @@ jobs:
               "https://download.copr.fedorainfracloud.org/results/celery/t2-fedora/fedora-45-x86_64/11414013-kernel/$headers"
             printf "92fe67bebcff1f95fe64f62539010702937e0b16ffe30bb78349886f7855bf13  %s\n" "$headers" | sha256sum --check
             dnf -y --setopt=install_weak_deps=False install "./$headers" gcc make elfutils-libelf-devel
-            spec=$topdir/SOURCES/t2-touchid-recovery.spec
+            spec=$topdir/SOURCES/t2-touchid-setup.spec
             spectool -g -C "$topdir/SOURCES" "$spec"
             rpmbuild -ba --define "_topdir $topdir" "$spec"
             cp "$topdir"/RPMS/x86_64/*.rpm "$topdir"/SRPMS/*.src.rpm /out/
@@ -88,8 +88,8 @@ jobs:
       - uses: actions/upload-artifact@v7.0.2
         if: steps.packages.outputs.recovery == 'true'
         with:
-          name: touchid-recovery-rpms
-          path: ${{ runner.temp }}/touchid-recovery-rpms/*.rpm
+          name: touchid-setup-rpms
+          path: ${{ runner.temp }}/touchid-setup-rpms/*.rpm
           if-no-files-found: error
 
       - name: Free disk space for the kernel
