@@ -1,0 +1,112 @@
+#!/bin/bash
+set -euo pipefail
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+umask 077
+ulimit -c 0
+
+state=/var/lib/t2-touchid-recovery
+transfer_file=t2-touchid-keybag.p7m
+temp=
+
+fail() {
+    printf '%s\n' "$*" >&2
+    exit 1
+}
+
+usage() {
+    printf '%s\n' 'Usage: t2-touchid-keybag init | export KEYBAG RECIPIENT_CERT [EFI_MOUNT] | import MACOS_UID SHA256 [ENCRYPTED_FILE]' >&2
+    exit 2
+}
+
+cleanup() {
+    [[ -n $temp ]] || return 0
+    if [[ -d $temp ]]; then
+        rm -f -- "$temp"/{key.pem,recipient.pem,keybag.p7m,macos-uid}
+        rmdir -- "$temp"
+    else
+        rm -f -- "$temp"
+    fi
+}
+
+trap cleanup EXIT
+trap 'exit 130' HUP INT TERM
+
+case ${1:-} in
+    init)
+        [[ $# == 1 ]] || usage
+        [[ $EUID == 0 ]] || fail 'Run init through pkexec on Fedora.'
+        if [[ ! -d $state/recipient ]]; then
+            temp=$(mktemp -d "$state/.recipient.XXXXXXXX")
+            openssl req -quiet -x509 -newkey rsa:3072 -noenc -days 3650 \
+                -subj '/CN=Fedora Touch ID transfer/' \
+                -keyout "$temp/key.pem" -out "$temp/recipient.pem"
+            mv -nT -- "$temp" "$state/recipient"
+        fi
+        [[ -s $state/recipient/key.pem && -s $state/recipient/recipient.pem ]] ||
+            fail 'No complete transfer key in the Fedora state directory.'
+        openssl x509 -in "$state/recipient/recipient.pem" -noout -fingerprint -sha256 >&2
+        cat -- "$state/recipient/recipient.pem"
+        ;;
+    export)
+        [[ $# == 3 || $# == 4 ]] || usage
+        keybag=$2
+        recipient=$3
+        efi=${4:-/Volumes/EFI}
+        [[ -f $keybag && ! -L $keybag && -r $keybag && -s $keybag ]] ||
+            fail 'Choose a readable, nonempty keybag file.'
+        [[ -f $recipient && -r $recipient ]] || fail 'Choose the recipient.pem file from Fedora.'
+        [[ $recipient == /* ]] || recipient=./$recipient
+        [[ $efi == /* && -d $efi && -w $efi ]] ||
+            fail 'Give the absolute path to the mounted, writable EFI partition.'
+        output=$efi/$transfer_file
+        [[ ! -e $output && ! -L $output ]] || fail "Already exists: $output"
+        temp=$(mktemp "$efi/.t2-touchid-keybag.XXXXXXXX")
+        openssl smime -encrypt -binary -aes256 -outform DER "$recipient" <"$keybag" >"$temp"
+        digest=$(openssl dgst -sha256 -r <"$temp")
+        mv -n -- "$temp" "$output"
+        [[ ! -e $temp ]] || fail "Already exists: $output"
+        temp=
+        printf 'Encrypted keybag: %s\n' "$output"
+        printf 'Encrypted keybag SHA-256: %s\n' "${digest%% *}"
+        ;;
+    import)
+        [[ $# == 3 || $# == 4 ]] || usage
+        [[ $EUID == 0 ]] || fail 'Run import through pkexec on Fedora.'
+        [[ $2 =~ ^[1-9][0-9]{0,8}$ ]] || fail 'Expected the numeric UID of the selected macOS account.'
+        [[ $3 =~ ^[0-9A-Fa-f]{64}$ ]] || fail 'Enter the SHA-256 printed by the macOS export.'
+        input=${4:-/boot/efi/$transfer_file}
+        [[ -s $state/recipient/key.pem && -s $state/recipient/recipient.pem ]] || fail 'Run init on Fedora first.'
+        [[ ! -e $state/keybag && ! -L $state/keybag ]] || fail 'A keybag is already configured.'
+
+        temp=$(mktemp -d "$state/.keybag.XXXXXXXX")
+        python3 -I - "$input" "$3" >"$temp/keybag.p7m" <<'PY'
+import hashlib
+import os
+import stat
+import sys
+
+try:
+    fd = os.open(sys.argv[1], os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    with os.fdopen(fd, "rb") as source:
+        if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+            sys.exit("Choose a regular encrypted keybag file.")
+        encrypted = source.read(65537)
+except OSError as exc:
+    sys.exit(f"Could not read the encrypted keybag: {exc.strerror}")
+if not 0 < len(encrypted) <= 65536:
+    sys.exit("The encrypted keybag is empty or too large.")
+if hashlib.sha256(encrypted).hexdigest() != sys.argv[2].lower():
+    sys.exit("The encrypted keybag does not match the macOS export hash.")
+sys.stdout.buffer.write(encrypted)
+PY
+        openssl smime -decrypt -binary -inform DER -in "$temp/keybag.p7m" \
+            -recip "$state/recipient/recipient.pem" -inkey "$state/recipient/key.pem" |
+            /usr/libexec/t2-touchid-recovery/keybag-uuid >/dev/null
+        printf '%s\n' "$2" >"$temp/macos-uid"
+        mv -nT -- "$temp" "$state/keybag"
+        [[ ! -e $temp ]] || fail 'A keybag is already configured.'
+        temp=
+        printf 'Keybag imported. Unlock Touch ID will use this keybag.\n'
+        ;;
+    *) usage ;;
+esac

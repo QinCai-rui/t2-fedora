@@ -68,11 +68,6 @@ function set_kconfig_x86_64 {
 }
 
 set_kconfig_x86_64 'CONFIG_APPLE_BCE=m'
-set_kconfig_x86_64 'CONFIG_APPLE_T2_SEP_TRANSPORT=m'
-
-# Put the transport in the optional, kernel-version-matched Fedora modules RPM.
-grep -Fxq 'rules:' def_variants.yaml.fedora
-sed -i '/^rules:$/a\  - drivers/misc/t2-sep/t2_sep_transport\\.ko$: modules-extra' def_variants.yaml.fedora
 
 for file in kernel-*-fedora.config; do
   write_kconfig_to_file '# CONFIG_MFD_MACSMC_CORE is not set' "$file"
@@ -234,5 +229,5 @@ set_kconfig_x86_64 'CONFIG_DVB_DRX39XYJ=m'
 set_kconfig_x86_64 'CONFIG_DVB_SP2=m'
 
 export LC_ALL=C
-cat "$kernel_dir"/linux-t2-patches/*.patch "$kernel_dir/t2-sep-transport.patch" > t2linux-combined.patch
+cat "$kernel_dir"/linux-t2-patches/*.patch > t2linux-combined.patch
 git apply --stat t2linux-combined.patch >/dev/null

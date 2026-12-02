@@ -1,0 +1,23 @@
+--- a/t2-services/t2-touchid/daemon/main.rs
++++ b/t2-services/t2-touchid/daemon/main.rs
+@@ -152,9 +152,20 @@ fn main() -> Result<()> {
+             (user_id, identities) = find_fingers(session.as_mut().unwrap(), user_id);
+         }
+ 
+         // One touch is enough: the finger is already enrolled in the SEP.
+         // Sent once per opening; repeating it mid-enrolment resets its progress.
+         if !stages_set {
++            const KEYBAG_LOCKED: u32 = (1 << 0) | (1 << 2) | (1 << 4);
++            if std::path::Path::new("/dev/t2-aks").exists()
++                && let Ok(uid) = std::fs::read_to_string("/var/lib/t2-touchid-recovery/keybag/macos-uid")
++                && let Ok(uid) = uid.trim().parse::<u32>()
++                && matches!(
++                    session.as_mut().unwrap().sks_lock_state(uid),
++                    Ok(state) if state & KEYBAG_LOCKED != 0
++                )
++            {
++                log(&format!("T2 keybag locked; macOS password required; uid={uid}"));
++            }
+             stages_set = fprint::send(&config.socket, "SET_ENROLL_STAGES 1").is_ok();
+         }
+ 

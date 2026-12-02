@@ -1,0 +1,11 @@
+[Unit]
+Description=Touch ID lockout notifications
+PartOf=graphical-session.target
+
+[Service]
+ExecStart=/usr/libexec/t2-touchid-recovery/notify-lockout
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=graphical-session.target

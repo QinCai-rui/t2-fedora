@@ -1,0 +1,143 @@
+#!/usr/bin/bash
+set -euo pipefail
+export PATH=/usr/sbin:/usr/bin
+umask 077
+ulimit -c 0
+
+state=/var/lib/t2-touchid-recovery
+tools=/usr/libexec/t2-touchid-recovery
+tool=$tools/t2-aks-tool
+bridge=kait2en-t2-touchid.service
+work=
+gui=0
+password=
+
+fail() {
+    printf '%s\n' "$*" >&2
+    exit 1
+}
+
+decrypt_keybag() {
+    openssl smime -decrypt -binary -inform DER -in "$imported/keybag.p7m" \
+        -recip "$state/recipient/recipient.pem" -inkey "$state/recipient/key.pem"
+}
+
+cleanup() {
+    local rc=$?
+    unset password
+    rm -f -- "$work"/{user.kb,expected,alias,loaded,bound,after,before.der,after.der} || rc=1
+    rmdir -- "$work" || rc=1
+    resume_touchid || rc=1
+    exit "$rc"
+}
+
+report_state() {
+    local stage=$1 output=$work/$1.der
+    "$tool" get-device-state-v1 1 "$special" 0 "$output" >/dev/null || return 1
+    python3 -IB - "$tools" "$output" "$special" "$stage" <<'PY'
+import sys
+from pathlib import Path
+
+sys.path.insert(0, sys.argv[1])
+from t2_aks_state import decode
+
+state = decode(Path(sys.argv[2]).read_bytes())
+if state.handle != int(sys.argv[3]):
+    sys.exit("AppleKeyStore returned the wrong keybag handle.")
+print(f"AppleKeyStore lock state {sys.argv[4]}: {state.lock_state:#06x}")
+# Keep these masks aligned with the pinned t2_user_readiness.py classifier.
+known = 0x06ff
+blocked = 0x00d7
+if state.lock_state & ~known:
+    sys.exit("AppleKeyStore returned an unknown lock state.")
+if sys.argv[4] == "before" and state.lock_state & 0x82:
+    sys.exit("AppleKeyStore reports password lockout or corruption. No password was sent.")
+if sys.argv[4] == "after" and state.lock_state & blocked:
+    sys.exit("AppleKeyStore still reports a locked keybag.")
+PY
+}
+
+ask_password() {
+    local LC_ALL=C
+    if (( gui )); then
+        IFS= read -r -t 120 -n 129 password || fail 'No complete macOS password was received.'
+    else
+        password=$(systemd-ask-password --timeout=120 --echo=no 'macOS login password for Touch ID:') ||
+            fail 'No macOS password was received.'
+    fi
+    [[ -n $password && ${#password} -le 128 && $password != *$'\r'* && $password != *$'\n'* ]] ||
+        fail 'The macOS password must be 1 to 128 bytes.'
+}
+
+try_unlock() {
+    local normal= result rc
+    if "$tool" copy-keybag-uuid 1 "$special" "$work/alias" >/dev/null; then
+        cmp -s -- "$work/expected" "$work/alias" || fail 'The live keybag does not match the imported keybag.'
+    else
+        rc=$?
+        [[ $rc == 3 ]] || fail 'Could not determine whether this account has a live keybag.'
+        result=$("$tool" load-keybag "$work/user.kb" 1) || fail 'AppleKeyStore did not load the keybag.'
+        [[ $result =~ ^status=0[[:space:]]handle=([1-9][0-9]*)[[:space:]]response_length=[0-9]+$ ]] ||
+            fail 'AppleKeyStore did not return a valid keybag handle.'
+        normal=${BASH_REMATCH[1]}
+        "$tool" copy-keybag-uuid 1 "$normal" "$work/loaded" >/dev/null
+        cmp -s -- "$work/expected" "$work/loaded" || fail 'The loaded keybag did not match the import.'
+        "$tool" set-system-keybag 1 "$normal" "$special" >/dev/null
+        "$tool" copy-keybag-uuid 1 "$special" "$work/bound" >/dev/null
+        cmp -s -- "$work/expected" "$work/bound" || fail 'AppleKeyStore did not bind the expected keybag.'
+    fi
+
+    report_state before || fail 'Could not verify the keybag state. No password was sent.'
+    if [[ -n $normal ]]; then
+        printf '%s\n' "$password" | "$tool" unlock-keybags-stdin 1 "$normal" "$special"
+    else
+        printf '%s\n' "$password" | "$tool" unlock-keybag-stdin 1 "$special"
+    fi
+    unset password
+    "$tool" copy-keybag-uuid 1 "$special" "$work/after" >/dev/null
+    cmp -s -- "$work/expected" "$work/after" || fail 'The live keybag changed during unlock.'
+    report_state after
+}
+
+[[ $EUID == 0 ]] || fail 'Run through pkexec.'
+[[ -d $state/keybag ]] || fail 'Import your macOS keybag first.'
+# Open the directory once so a replacement cannot pair different imports.
+exec {import_fd}<"$state/keybag"
+imported=/proc/$$/fd/$import_fd
+[[ -s $imported/macos-uid && -s $imported/keybag.p7m ]] || fail 'The imported keybag is incomplete.'
+macos_uid=$(<"$imported/macos-uid")
+[[ $macos_uid =~ ^[1-9][0-9]{0,8}$ ]] || fail 'Expected a macOS account UID.'
+special=-$macos_uid
+
+if [[ $# == 1 && $1 == --check ]]; then
+    decrypt_keybag | "$tools/keybag-uuid" >/dev/null
+    printf 'The imported keybag passed local checks. No T2 operations ran.\n'
+    exit 0
+fi
+if [[ $# == 2 && $1 == --gui-stdin && -p /dev/stdin ]]; then
+    [[ $2 == "$macos_uid" ]] || fail 'The lockout account does not match the imported keybag.'
+    gui=1
+elif [[ $# != 0 || ! -t 0 || ! -t 1 ]]; then
+    fail 'Run through pkexec from an interactive terminal, or use Unlock Touch ID.'
+fi
+
+ask_password
+exec 9>/run/t2-keybag-trial.lock
+flock -n 9 || fail 'Another Touch ID recovery operation is running.'
+driver=/sys/class/misc/t2-aks/device/driver
+[[ -c /dev/t2-aks && -L $driver && $(readlink -f "$driver") == */t2_sep_transport_trial ]] ||
+    fail 'Activate the Touch ID recovery driver first.'
+systemctl is-active --quiet "$bridge" || fail 'KaiT2en is not active.'
+[[ $(findmnt -n -o FSTYPE /run) == tmpfs ]] || fail '/run is not RAM-backed.'
+
+source "$tools/service-guard"
+work=$(mktemp -d /run/t2-touchid-recovery.XXXXXXXX)
+trap cleanup EXIT
+trap 'exit 130' HUP INT TERM
+decrypt_keybag >"$work/user.kb"
+"$tools/keybag-uuid" <"$work/user.kb" >"$work/expected"
+
+pause_touchid
+"$tool" capabilities
+try_unlock
+printf 'AppleKeyStore accepted the password.\n'
