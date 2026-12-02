@@ -128,7 +128,7 @@ enable_recovery() {
     systemctl --user show-environment >/dev/null ||
         fail 'Open a terminal in your Plasma session and try again.'
     [[ -n $(journalctl -q -b -u kait2en-t2-touchid.service -o cat -n 1 \
-        --grep='recovery lockout protocol uid-v1') ]] ||
+        --grep='^t2-touchid: Touch ID recovery lockout protocol uid-v1$') ]] ||
         fail 'Your desktop user must be able to read the KaiT2en journal for this boot. Check journal access and the bridge version.'
     pkexec /usr/bin/t2-touchid-recovery-enable
     systemctl --user start t2-touchid-recovery-notify.service ||

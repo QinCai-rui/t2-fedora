@@ -117,8 +117,8 @@ case ${1:-} in
         [[ $(uname -s) == Darwin ]] || fail 'Export from the selected macOS account.'
         macos_uid=$(id -u)
         [[ $macos_uid =~ $uid_pattern ]] || fail 'Export as the selected macOS user, without sudo.'
+        [[ -t 0 && -t 1 ]] || fail 'Run export from Terminal so you can verify the recipient certificate.'
         if [[ $# -le 2 ]]; then
-            [[ -t 0 && -t 1 ]] || fail 'Run guided export from Terminal on macOS.'
             transfer_dir=${2:-$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)}
             recipient=$transfer_dir/recipient.pem
         else
@@ -132,17 +132,15 @@ case ${1:-} in
             fail 'Choose a mounted transfer folder that your macOS account can write to. Use a USB drive if EFI needs administrator access.'
         output=$transfer_dir/$transfer_file
         [[ ! -e $output && ! -L $output ]] || fail "Already exists: $output"
-        if [[ $# -le 2 ]]; then
-            # Encrypt to the same certificate that the user checks below.
-            recipient_copy=$(mktemp "${TMPDIR:-/tmp}/t2-touchid-recipient.XXXXXXXX")
-            cp -- "$recipient" "$recipient_copy"
-            recipient=$recipient_copy
-        fi
+        # Encrypt to the same certificate that the user checks below.
+        recipient_copy=$(mktemp "${TMPDIR:-/tmp}/t2-touchid-recipient.XXXXXXXX")
+        cp -- "$recipient" "$recipient_copy"
+        recipient=$recipient_copy
         openssl x509 -in "$recipient" -noout -fingerprint -sha256 >&2
+        printf '%s\n' 'Compare the certificate fingerprint above with the one you saved on Fedora.'
+        read -r -p 'Do the fingerprints match? [y/N] ' answer || exit 1
+        [[ $answer == [yY] || $answer == [yY][eE][sS] ]] || fail 'Export canceled.'
         if [[ $# -le 2 ]]; then
-            printf '%s\n' 'Compare the certificate fingerprint above with the one you saved on Fedora.'
-            read -r -p 'Do the fingerprints match? [y/N] ' answer || exit 1
-            [[ $answer == [yY] || $answer == [yY][eE][sS] ]] || fail 'Export canceled.'
             choose_keybag
             printf 'Using %s\n' "$keybag"
         fi
@@ -169,6 +167,7 @@ case ${1:-} in
         ;;
     seal)
         [[ $# == 4 ]] || invalid_args
+        [[ $(uname -s) == Linux ]] || fail 'Use export on macOS to verify the recipient certificate.'
         [[ ! -t 0 ]] || fail 'Read the existing keybag from a file or pipe.'
         seal_keybag "$2" "$3" "$4"
         ;;

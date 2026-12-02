@@ -1,10 +1,11 @@
 # Set up Touch ID lockout recovery
 
-Download `t2-touchid-setup` from the PR's `touchid-setup-rpms` artifact.
-Install the binary RPM on Fedora with kernel `7.3.6-310.t2.6.1.fc45.x86_64`.
-Use the `t2-touchid` bridge from the same run's `rpm-results` artifact. The
-notification uses Plasma. Installing the RPM does not load the driver or start
-the notification.
+On Fedora with kernel `7.3.6-310.t2.6.1.fc45.x86_64`, install
+`t2-touchid-setup` and update the `t2-touchid` bridge from the
+[`celery/t2-fedora` Copr](https://copr.fedorainfracloud.org/coprs/celery/t2-fedora/).
+For a PR build, use the `touchid-setup-rpms` and `rpm-results` artifacts from
+the same run. The notification uses Plasma. Installing the RPM does not load
+the driver or start the notification.
 
 Run `t2-touchid-setup` in a terminal as your Fedora desktop user. Choose one
 step at a time. Fedora prompts for administrator authentication when needed.
@@ -81,6 +82,8 @@ If the earlier RPM already imported a keybag, choose `import-existing`
 and press Enter at the file prompt. To migrate an older encrypted keybag,
 Fedora checks it against the UID and account UUID you enter. It keeps the
 private key in place and replaces the encrypted keybag only after validation.
+If the backup lacks the account identifier (`USID`), make a fresh export from
+the macOS account that owns the fingerprint.
 
 If a keybag is already configured and you need to replace it, have a Fedora
 administrator move `/var/lib/t2-touchid-recovery/keybag` to a private backup

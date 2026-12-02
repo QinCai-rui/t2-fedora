@@ -42,17 +42,17 @@ iommu_type=${sep_devices[0]}/iommu_group/type
     fail 'Deep sleep requires the SEP to use an identity-mapped IOMMU group.'
 macos_uid=$(/usr/libexec/t2-touchid-recovery/unlock --check-uid)
 systemctl is-active --quiet "$bridge" || fail 'KaiT2en is not running.'
-printf 'Waiting for KaiT2en to connect to the sensor…\n'
+printf 'Checking KaiT2en recovery protocol support...\n'
 deadline=$((SECONDS + 30))
 while :; do
     invocation=$(systemctl show "$bridge" --property=InvocationID --value)
     if [[ -n $invocation && -n $(journalctl -q -b -u "$bridge" -o cat -n 1 \
         "_SYSTEMD_INVOCATION_ID=$invocation" \
-        --grep='^t2-touchid: BiometricKit session open; recovery lockout protocol uid-v1$') ]]; then
+        --grep='^t2-touchid: Touch ID recovery lockout protocol uid-v1$') ]]; then
         break
     fi
     (( SECONDS < deadline )) ||
-        fail 'KaiT2en did not connect with UID-tagged lockout support. The recovery driver has not started.'
+        fail 'The running KaiT2en bridge did not report UID-tagged lockout support. The recovery driver has not started.'
     sleep 1
 done
 

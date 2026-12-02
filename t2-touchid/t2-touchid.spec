@@ -4,7 +4,7 @@
 
 Name:           t2-touchid
 Version:        0.1.0
-Release:        3%{?dist}
+Release:        4%{?dist}
 Summary:        Apple T2 Touch ID bridge for fprintd
 License:        GPL-3.0-or-later
 URL:            %{forgeurl}

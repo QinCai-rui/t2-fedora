@@ -1,10 +1,18 @@
 --- a/t2-services/t2-touchid/daemon/main.rs
 +++ b/t2-services/t2-touchid/daemon/main.rs
-@@ -61,13 +61,28 @@
+@@ -61,17 +61,42 @@ const FINGER_LABELS: [&str; 10] = [
  const FIRST_MACOS_UID: u32 = 501;
  const LAST_MACOS_UID: u32 = 520;
  
-+const RECOVERABLE_KEYBAG_LOCK: u32 = (1 << 0) | (1 << 2) | (1 << 4) | (1 << 6);
++// Keep these masks aligned with the setup RPM's unlock helper.
++const KNOWN_KEYBAG_STATE: u32 = 0x06ff;
++const BLOCKED_KEYBAG_LOCK: u32 = 0x82;
++const RECOVERABLE_KEYBAG_LOCK: u32 = 0x55;
++
++fn can_unlock_keybag(state: u32) -> bool {
++    state & (BLOCKED_KEYBAG_LOCK | !KNOWN_KEYBAG_STATE) == 0
++        && state & RECOVERABLE_KEYBAG_LOCK != 0
++}
 +
 +fn recovery_account() -> Option<u32> {
 +    if !std::path::Path::new("/dev/t2-aks").exists() {
@@ -26,22 +34,36 @@
      let mut identities: Vec<Identity> = Vec::new();
      let mut stages_set = false;
 -    let mut user_id = config.user_id;
++    let mut reported_lockout = false;
 +    let mut user_id = recovery_uid.unwrap_or(config.user_id);
      let mut bind_pending = config.bind_user.is_some();
      let mut prompt = Signal::new();
      let resumed = resume::watch();
-@@ -93,7 +108,9 @@
+     let mut unreachable_since: Option<Instant> = None;
++    log("Touch ID recovery lockout protocol uid-v1");
+     log(&format!(
+         "watching {} for uid {} with flags {:#x}",
+         config.socket,
+@@ -93,7 +118,9 @@ fn main() -> Result<()> {
              match Session::open(None, None) {
                  Ok(mut opened) => {
                      log("BiometricKit session open");
 -                    (user_id, identities) = find_fingers(&mut opened, user_id);
-+                    log("BiometricKit session open; recovery lockout protocol uid-v1");
++                    reported_lockout = false;
 +                    (user_id, identities) =
 +                        find_fingers(&mut opened, user_id, recovery_uid.is_none());
                      session = Some(opened);
                  }
                  Err(error) => {
-@@ -149,12 +166,21 @@
+@@ -136,6 +163,7 @@ fn main() -> Result<()> {
+         // the duration of one authentication attempt.
+         if !fprint::device_is_open(&config.socket) {
+             stages_set = false;
++            reported_lockout = false;
+             prompt.set(State::Idle);
+             sleep(IDLE_POLL);
+             continue;
+@@ -149,16 +177,32 @@ fn main() -> Result<()> {
          // empty result is retried on every prompt instead of being cached
          // for the life of the session.
          if identities.is_empty() {
@@ -50,22 +72,56 @@
 +                find_fingers(session.as_mut().unwrap(), user_id, recovery_uid.is_none());
          }
  
-         // One touch is enough: the finger is already enrolled in the SEP.
-         // Sent once per opening; repeating it mid-enrolment resets its progress.
-         if !stages_set {
-+            if let Some(uid) = recovery_uid
-+                && matches!(
-+                    session.as_mut().unwrap().sks_lock_state(uid),
-+                    Ok(state) if state & RECOVERABLE_KEYBAG_LOCK != 0
-+                )
-+            {
-+                log(&format!("T2 keybag locked; macOS password required; uid={uid}"));
+-        // One touch is enough: the finger is already enrolled in the SEP.
+-        // Sent once per opening; repeating it mid-enrolment resets its progress.
+-        if !stages_set {
+-            stages_set = fprint::send(&config.socket, "SET_ENROLL_STAGES 1").is_ok();
+-        }
++        let attempt = (|| {
++            let sensor = session.as_mut().unwrap();
++            if !reported_lockout && let Some(uid) = recovery_uid {
++                match sensor.sks_lock_state(uid) {
++                    Ok(state) if can_unlock_keybag(state) => {
++                        log(&format!("T2 keybag locked; macOS password required; uid={uid}"));
++                        reported_lockout = true;
++                    }
++                    // Reopen a dead connection even if there are no identities to match.
++                    Err(error) if error.is::<std::io::Error>() => return Err(error),
++                    _ => {}
++                }
 +            }
-             stages_set = fprint::send(&config.socket, "SET_ENROLL_STAGES 1").is_ok();
-         }
  
-@@ -170,7 +196,7 @@
+-        if let Err(error) = serve(session.as_mut().unwrap(), &config, &identities, &mut prompt) {
++            // One touch is enough: the finger is already enrolled in the SEP.
++            // Sent once per opening; repeating it mid-enrolment resets its progress.
++            if !stages_set {
++                stages_set = fprint::send(&config.socket, "SET_ENROLL_STAGES 1").is_ok();
++            }
++            serve(sensor, &config, &identities, &mut prompt)
++        })();
++        if let Err(error) = attempt {
+             log(&format!("attempt failed: {error:#}"));
+             prompt.set(State::Failed);
+             fprint::report_failure(&config.socket);
+@@ -168,9 +212,24 @@ fn main() -> Result<()> {
+     }
+ }
  
++#[cfg(test)]
++mod tests {
++    use super::can_unlock_keybag;
++
++    #[test]
++    fn asks_for_password_only_for_recoverable_lockout() {
++        for state in [0x01, 0x04, 0x10, 0x40, 0x0204] {
++            assert!(can_unlock_keybag(state), "{state:#x}");
++        }
++        for state in [0, 0x02, 0x06, 0x81, 0x0104, 0x0804] {
++            assert!(!can_unlock_keybag(state), "{state:#x}");
++        }
++    }
++}
++
  /// Read the enrolled fingers for the configured uid, or search for the uid
  /// that has some when none was configured or the configured one has none.
 -fn find_fingers(session: &mut Session, configured: u32) -> (u32, Vec<Identity>) {
@@ -73,7 +129,7 @@
      let read = |session: &mut Session, uid: u32| -> Vec<Identity> {
          match session.read_identities(uid) {
              Ok(found) => found.to_vec(),
-@@ -182,7 +208,7 @@
+@@ -182,7 +241,7 @@ fn find_fingers(session: &mut Session, configured: u32) -> (u32, Vec<Identity>)
      };
      if configured != 0 {
          let found = read(session, configured);

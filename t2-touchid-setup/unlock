@@ -26,7 +26,7 @@ decrypt_keybag() {
 cleanup() {
     local rc=$?
     unset password
-    rm -f -- "$work"/{expected,alias,loaded,bound,after,before.der,after.der} || rc=1
+    rm -f -- "$work"/{account,expected,alias,loaded,bound,after,before.der,after.der} || rc=1
     rmdir -- "$work" || rc=1
     resume_touchid || rc=1
     exit "$rc"
@@ -36,9 +36,10 @@ report_state() {
     local stage=$1 handle=$2 output=$work/$1.der
     rm -f -- "$output" || return 1
     "$tool" get-device-state-v1 1 "$handle" 0 "$output" >/dev/null || return 1
-    python3 -IB - "$tools" "$output" "$handle" "$stage" <<'PY'
+    python3 -IB - "$tools" "$output" "$handle" "$stage" "$work/account" <<'PY'
 import sys
 from pathlib import Path
+from uuid import UUID
 
 sys.path.insert(0, sys.argv[1])
 from t2_aks_state import decode
@@ -46,6 +47,8 @@ from t2_aks_state import decode
 state = decode(Path(sys.argv[2]).read_bytes())
 if state.handle != int(sys.argv[3]):
     sys.exit("AppleKeyStore returned the wrong keybag handle.")
+if UUID(state.user_uuid).bytes != Path(sys.argv[5]).read_bytes():
+    sys.exit("AppleKeyStore returned a keybag state for a different macOS account.")
 print(f"AppleKeyStore lock state {sys.argv[4]}: {state.lock_state:#06x}")
 # Keep these masks aligned with the pinned t2_user_readiness.py classifier.
 known = 0x06ff
@@ -185,7 +188,7 @@ source "$tools/service-guard"
 work=$(mktemp -d /run/t2-touchid-recovery.XXXXXXXX)
 trap cleanup EXIT
 trap 'exit 130' HUP INT TERM
-decrypt_keybag | "$tools/keybag-uuid" "$macos_uid" >"$work/expected"
+decrypt_keybag | "$tools/keybag-uuid" "$macos_uid" --account-out "$work/account" >"$work/expected"
 
 pause_touchid
 "$tool" capabilities

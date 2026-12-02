@@ -68,4 +68,8 @@ if mode == "--load":
         )
     sys.exit(result.returncode)
 
+if mode == "--account-out":
+    with open(sys.argv[3], "wb") as output:
+        output.write(account)
+
 sys.stdout.buffer.write(uuid)

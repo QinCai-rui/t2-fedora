@@ -29,7 +29,7 @@
  #include <linux/unaligned.h>
  #include <linux/uaccess.h>
  
-@@ -72,20 +74,19 @@
+@@ -72,20 +74,19 @@ struct t2_sep_message {
  };
  
  struct t2_sep_transport {
@@ -53,7 +53,7 @@
  	struct miscdevice aks_miscdev;
  	struct miscdevice acm_miscdev;
  	struct mutex exchange_lock;
-@@ -93,26 +94,38 @@
+@@ -93,26 +94,38 @@ struct t2_sep_transport {
  	u8 next_transaction;
  	u64 acm_generation;
  	bool acm_poisoned;
@@ -95,7 +95,16 @@
  
  static uint aks_platform_asid;
  module_param(aks_platform_asid, uint, 0600);
-@@ -173,12 +186,11 @@
+@@ -126,7 +139,7 @@ MODULE_PARM_DESC(aks_platform_proc_uniqueid,
+ 
+ static char aks_platform_cdhash[T2_SEP_AKS_CDHASH_HEX_SIZE + 1];
+ module_param_string(aks_platform_cdhash, aks_platform_cdhash,
+-		    sizeof(aks_platform_cdhash), 0600);
++		    sizeof(aks_platform_cdhash), 0400);
+ MODULE_PARM_DESC(aks_platform_cdhash,
+ 	"Optional 40-hex-character caller CDHash stamped into verify-secret AKS headers");
+ 
+@@ -173,12 +186,11 @@ static int t2_aks_stamp_verify_platform_data(struct t2_aks_header_v2 *header)
  	return 0;
  }
  
@@ -110,7 +119,7 @@
  		if (!(readl(sep->bar + T2_SEP_OUTBOX_STATUS) &
  		      T2_SEP_OUTBOX_FULL))
  			return 0;
-@@ -192,15 +204,41 @@
+@@ -192,15 +204,41 @@ static int t2_sep_wait_outbox(struct t2_sep_transport *sep)
  	return -ETIMEDOUT;
  }
  
@@ -154,7 +163,7 @@
  	/* AppleSEPIntelIOP posts the final word last; it is always zero. */
  	writel(message->word[0], sep->bar + T2_SEP_OUTBOX_DATA + 0x0);
  	writel(message->word[1], sep->bar + T2_SEP_OUTBOX_DATA + 0x4);
-@@ -210,12 +248,11 @@
+@@ -210,12 +248,11 @@ static int t2_sep_send(struct t2_sep_transport *sep,
  }
  
  static int t2_sep_receive(struct t2_sep_transport *sep,
@@ -169,7 +178,7 @@
  		if (!(readl(sep->bar + T2_SEP_INBOX_STATUS) &
  		      T2_SEP_INBOX_EMPTY)) {
  			message->word[0] = readl(sep->bar + T2_SEP_INBOX_DATA + 0x0);
-@@ -238,6 +275,7 @@
+@@ -238,6 +275,7 @@ static int t2_sep_receive(struct t2_sep_transport *sep,
  static int t2_sep_control(struct t2_sep_transport *sep, u8 target_endpoint,
  			  u8 opcode, u8 tag, dma_addr_t dma, size_t size)
  {
@@ -177,7 +186,7 @@
  	struct t2_sep_message request = { };
  	struct t2_sep_message reply;
  	unsigned int skipped = 0;
-@@ -253,12 +291,13 @@
+@@ -253,12 +291,13 @@ static int t2_sep_control(struct t2_sep_transport *sep, u8 target_endpoint,
  	request.word[1] = lower_32_bits(dma >> PAGE_SHIFT);
  	request.word[2] = size;
  
@@ -193,7 +202,7 @@
  		if (ret)
  			return ret;
  
-@@ -284,9 +323,9 @@
+@@ -284,9 +323,9 @@ static int t2_sep_control(struct t2_sep_transport *sep, u8 target_endpoint,
  	return 0;
  }
  
@@ -205,7 +214,7 @@
  	struct crypto_shash *tfm;
  	struct shash_desc *desc;
  	u8 digest[SHA256_DIGEST_SIZE];
-@@ -319,7 +358,7 @@
+@@ -319,7 +358,7 @@ static int t2_aks_digest(void *message, size_t length)
  
  	ret = crypto_shash_init(desc);
  	if (!ret)
@@ -214,7 +223,7 @@
  					 header_size - sizeof(header->digest));
  	if (!ret)
  		ret = crypto_shash_update(desc,
-@@ -328,7 +367,7 @@
+@@ -328,7 +367,7 @@ static int t2_aks_digest(void *message, size_t length)
  	if (!ret)
  		ret = crypto_shash_final(desc, digest);
  	if (!ret)
@@ -223,7 +232,7 @@
  
  	memzero_explicit(digest, sizeof(digest));
  	kfree(desc);
-@@ -336,13 +375,25 @@
+@@ -336,13 +375,25 @@ static int t2_aks_digest(void *message, size_t length)
  	return ret;
  }
  
@@ -250,7 +259,7 @@
  	case 0x19: /* get_device_state */
  	case 0x21: /* bounded verify_secret_v1, with optional ACM context */
  	case T2_SEP_AKS_GET_CAPABILITIES:
-@@ -352,6 +403,13 @@
+@@ -352,6 +403,13 @@ static bool t2_aks_operation_allowed(u8 operation)
  	}
  }
  
@@ -264,7 +273,7 @@
  static int t2_aks_exchange_locked(struct t2_sep_transport *sep, u8 operation,
  				  const void *request_body,
  				  size_t request_body_length,
-@@ -359,6 +417,7 @@
+@@ -359,6 +417,7 @@ static int t2_aks_exchange_locked(struct t2_sep_transport *sep, u8 operation,
  				  size_t *response_body_length,
  				  s8 *sep_status_out)
  {
@@ -272,7 +281,7 @@
  	struct t2_aks_header_v2 *header;
  	struct t2_sep_message request = { };
  	struct t2_sep_message reply;
-@@ -376,6 +435,14 @@
+@@ -376,6 +435,14 @@ static int t2_aks_exchange_locked(struct t2_sep_transport *sep, u8 operation,
  	    !t2_aks_copy_keybag_uuid_request_allowed(request_body,
  						request_body_length))
  		return -EACCES;
@@ -287,7 +296,7 @@
  	if (operation == 0x21 &&
  	    !t2_aks_verify_secret_v1_request_allowed(request_body,
  						      request_body_length))
-@@ -401,49 +468,49 @@
+@@ -401,49 +468,49 @@ static int t2_aks_exchange_locked(struct t2_sep_transport *sep, u8 operation,
  		memcpy(sep->ool_in + T2_SEP_AKS_V2_WIRE_SIZE,
  		       request_body, request_body_length);
  
@@ -355,7 +364,7 @@
  	if (get_unaligned_le32(sep->ool_out) != T2_SEP_AKS_HEADER_V2_SIZE ||
  	    get_unaligned_le32(sep->ool_out + sizeof(__le32) + 0x10) !=
  	    T2_SEP_AKS_HEADER_V2) {
-@@ -451,34 +518,69 @@
+@@ -451,34 +518,69 @@ static int t2_aks_exchange_locked(struct t2_sep_transport *sep, u8 operation,
  			"AKS operation %#x returned invalid envelope metadata (size %#x version %#x)\n",
  			operation, get_unaligned_le32(sep->ool_out),
  			get_unaligned_le32(sep->ool_out + sizeof(__le32) + 0x10));
@@ -403,15 +412,15 @@
 +	struct t2_sep_transport *sep = container_of(ref, struct t2_sep_transport, refs);
 +
 +	kfree_sensitive(sep);
-+}
-+
+ }
+ 
 +static void t2_sep_put(void *data)
 +{
 +	struct t2_sep_transport *sep = data;
 +
 +	kref_put(&sep->refs, t2_sep_release_state);
- }
- 
++}
++
 +static int t2_aks_open(struct inode *inode, struct file *file)
 +{
 +	struct miscdevice *misc = file->private_data;
@@ -441,7 +450,7 @@
  	struct t2_aks_ioc_exchange exchange;
  	void __user *user_argument = (void __user *)argument;
  	void *request = NULL;
-@@ -486,6 +588,8 @@
+@@ -486,6 +588,8 @@ static long t2_aks_ioctl(struct file *file, unsigned int command,
  	size_t response_length;
  	int ret;
  
@@ -450,7 +459,7 @@
  	if (command != T2_AKS_IOC_EXCHANGE)
  		return -ENOTTY;
  	if (copy_from_user(&exchange, user_argument, sizeof(exchange)))
-@@ -509,6 +613,19 @@
+@@ -509,6 +613,19 @@ static long t2_aks_ioctl(struct file *file, unsigned int command,
  	ret = mutex_lock_interruptible(&sep->exchange_lock);
  	if (ret)
  		goto out_free;
@@ -470,7 +479,7 @@
  	ret = t2_aks_exchange_locked(sep, exchange.operation, request,
  				     exchange.request_length, &response,
  				     &response_length, &exchange.sep_status);
-@@ -516,7 +633,7 @@
+@@ -516,7 +633,7 @@ static long t2_aks_ioctl(struct file *file, unsigned int command,
  		if (exchange.sep_status &&
  		    copy_to_user(user_argument, &exchange, sizeof(exchange)))
  			ret = -EFAULT;
@@ -479,7 +488,7 @@
  	}
  	if (response_length > exchange.response_capacity) {
  		ret = -ENOSPC;
-@@ -525,17 +642,20 @@
+@@ -525,17 +642,20 @@ static long t2_aks_ioctl(struct file *file, unsigned int command,
  	if (response_length && copy_to_user(u64_to_user_ptr(exchange.response),
  					 response, response_length)) {
  		ret = -EFAULT;
@@ -504,7 +513,7 @@
  	mutex_unlock(&sep->exchange_lock);
  out_free:
  	if (request) {
-@@ -547,6 +667,8 @@
+@@ -547,6 +667,8 @@ out_free:
  
  static const struct file_operations t2_aks_fops = {
  	.owner = THIS_MODULE,
@@ -513,7 +522,7 @@
  	.unlocked_ioctl = t2_aks_ioctl,
  	.compat_ioctl = compat_ptr_ioctl,
  };
-@@ -656,6 +778,7 @@
+@@ -656,6 +778,7 @@ static int t2_acm_exchange_locked(struct t2_sep_transport *sep,
  				  size_t *response_body_length,
  				  u32 *response_info)
  {
@@ -521,7 +530,7 @@
  	struct t2_sep_message request = { };
  	struct t2_sep_message reply;
  	unsigned int skipped = 0;
-@@ -673,42 +796,46 @@
+@@ -673,42 +796,46 @@ static int t2_acm_exchange_locked(struct t2_sep_transport *sep,
  	request.word[0] = T2_SEP_ACM_ENDPOINT | (request_code << 8) |
  		(request_body_length << 16);
  	request.word[1] = request_info;
@@ -582,7 +591,7 @@
  	void __user *user_argument = (void __user *)argument;
  	struct t2_acm_ioc_exchange exchange;
  	struct t2_acm_ioc_info info = { };
-@@ -724,9 +851,13 @@
+@@ -724,9 +851,13 @@ static long t2_acm_ioctl(struct file *file, unsigned int command,
  		ret = mutex_lock_interruptible(&sep->exchange_lock);
  		if (ret)
  			return ret;
@@ -597,7 +606,7 @@
  			info.flags |= T2_ACM_INFO_F_POISONED;
  		mutex_unlock(&sep->exchange_lock);
  		return copy_to_user(user_argument, &info, sizeof(info)) ?
-@@ -755,6 +886,14 @@
+@@ -755,6 +886,14 @@ static long t2_acm_ioctl(struct file *file, unsigned int command,
  	ret = mutex_lock_interruptible(&sep->exchange_lock);
  	if (ret)
  		goto out;
@@ -612,7 +621,7 @@
  	if (exchange.generation != sep->acm_generation) {
  		exchange.generation = sep->acm_generation;
  		ret = -ESTALE;
-@@ -771,7 +910,7 @@
+@@ -771,7 +910,7 @@ static long t2_acm_ioctl(struct file *file, unsigned int command,
  			exchange.request_info, request, exchange.request_length,
  			&response, &response_length, &response_info);
  	if (ret)
@@ -621,7 +630,7 @@
  	exchange.response_length = response_length;
  	exchange.response_info = response_info;
  	ret = t2_acm_record_reply_locked(sep, request, response,
-@@ -785,14 +924,17 @@
+@@ -785,14 +924,17 @@ static long t2_acm_ioctl(struct file *file, unsigned int command,
  	if (response_length && copy_to_user(u64_to_user_ptr(exchange.response),
  					 response, response_length)) {
  		ret = -EFAULT;
@@ -642,7 +651,7 @@
  	mutex_unlock(&sep->exchange_lock);
  out:
  	memzero_explicit(request, exchange.request_length);
-@@ -814,14 +956,16 @@
+@@ -814,14 +956,16 @@ static int t2_acm_open(struct inode *inode, struct file *file)
  	ret = nonseekable_open(inode, file);
  	if (ret)
  		atomic_set(&sep->acm_opened, 0);
@@ -662,7 +671,7 @@
  	u8 request[8 + T2_ACM_CONTEXT_SIZE] = {
  		'D', 'R', 'C', 'S', 0x02, 0, 0, 1,
  	};
-@@ -833,6 +977,8 @@
+@@ -833,6 +977,8 @@ static int t2_acm_release(struct inode *inode, struct file *file)
  	(void)inode;
  
  	mutex_lock(&sep->exchange_lock);
@@ -671,7 +680,7 @@
  	if (sep->acm_context_active && !sep->acm_poisoned) {
  		memcpy(request + 8, sep->acm_context,
  		       sizeof(sep->acm_context));
-@@ -848,11 +994,15 @@
+@@ -848,11 +994,15 @@ static int t2_acm_release(struct inode *inode, struct file *file)
  				t2_acm_poison_locked(sep);
  		}
  	}
@@ -689,7 +698,7 @@
  	return 0;
  }
  
-@@ -866,12 +1016,13 @@
+@@ -866,12 +1016,13 @@ static const struct file_operations t2_acm_fops = {
  
  static int t2_aks_probe_capabilities(struct t2_sep_transport *sep)
  {
@@ -704,7 +713,7 @@
  	unsigned int skipped = 0;
  	int ret;
  
-@@ -888,20 +1039,21 @@
+@@ -888,20 +1039,21 @@ static int t2_aks_probe_capabilities(struct t2_sep_transport *sep)
  	put_unaligned_le32(0, payload);
  	put_unaligned_le64(1, payload + sizeof(__le32));
  	put_unaligned_le32(0, payload + sizeof(__le32) + sizeof(__le64));
@@ -729,7 +738,7 @@
  		if (ret)
  			return ret;
  		if ((reply.word[0] & 0xff) == T2_SEP_AKS_ENDPOINT &&
-@@ -917,23 +1069,13 @@
+@@ -917,23 +1069,13 @@ static int t2_aks_probe_capabilities(struct t2_sep_transport *sep)
  	if (reply_length < T2_SEP_AKS_V1_WIRE_SIZE ||
  	    reply_length > T2_SEP_OOL_SIZE)
  		return -EPROTO;
@@ -755,7 +764,7 @@
  	if (ret)
  		return ret;
  	if (reply_length < T2_SEP_AKS_CAP_REQ_SIZE)
-@@ -953,6 +1095,38 @@
+@@ -953,6 +1095,38 @@ static int t2_aks_probe_capabilities(struct t2_sep_transport *sep)
  	return 0;
  }
  
@@ -794,7 +803,7 @@
  static void t2_sep_free_ool(struct t2_sep_transport *sep)
  {
  	if (sep->acm_ool_out)
-@@ -969,11 +1143,10 @@
+@@ -969,11 +1143,10 @@ static void t2_sep_free_ool(struct t2_sep_transport *sep)
  				  sep->ool_in, sep->ool_in_dma);
  }
  
@@ -808,7 +817,7 @@
  	int ret;
  
  	if (pci_resource_len(pdev, T2_SEP_MAILBOX_BAR) < T2_SEP_BAR_MIN_SIZE)
-@@ -982,40 +1155,43 @@
+@@ -982,40 +1155,44 @@ static int t2_sep_probe(struct pci_dev *pdev,
  	ret = pcim_enable_device(pdev);
  	if (ret)
  		return dev_err_probe(&pdev->dev, ret, "cannot enable PCI function\n");
@@ -848,6 +857,7 @@
 +static int t2_sep_setup(struct t2_sep_transport *sep)
 +{
 +	struct pci_dev *pdev = sep->pdev;
++	const u16 command_mask = PCI_COMMAND_MEMORY | PCI_COMMAND_MASTER;
 +	struct iommu_domain *domain;
 +	int ret;
  
@@ -871,21 +881,26 @@
  
  	sep->ool_in = dma_alloc_coherent(&pdev->dev, T2_SEP_OOL_SIZE,
  					 &sep->ool_in_dma, GFP_KERNEL);
-@@ -1042,70 +1218,42 @@
+@@ -1042,70 +1219,46 @@ static int t2_sep_probe(struct pci_dev *pdev,
  		}
  	}
  
 +	pci_set_master(pdev);
++	ret = t2_sep_check_pci_command(pdev, command_mask, command_mask);
++	if (ret) {
++		dev_err(&pdev->dev, "SEP PCI memory or bus mastering is disabled\n");
++		goto err_clear_master;
++	}
  	ret = t2_sep_control(sep, T2_SEP_AKS_ENDPOINT,
  			 T2_SEP_CMSG_SET_OOL_IN, 1,
  				 sep->ool_in_dma, T2_SEP_OOL_SIZE);
 -	if (ret)
+-		goto err_free_ool;
+-	sep->ool_in_registered = true;
 +	if (ret) {
 +		if (sep->registration_posted)
 +			goto err_posted;
-+		pci_clear_master(pdev);
- 		goto err_free_ool;
--	sep->ool_in_registered = true;
++		goto err_clear_master;
 +	}
  	ret = t2_sep_control(sep, T2_SEP_AKS_ENDPOINT,
  			 T2_SEP_CMSG_SET_OOL_OUT, 2,
@@ -958,7 +973,7 @@
  	}
  
  	sep->aks_miscdev.minor = MISC_DYNAMIC_MINOR;
-@@ -1115,14 +1263,9 @@
+@@ -1115,14 +1268,9 @@ static int t2_sep_probe(struct pci_dev *pdev,
  	sep->aks_miscdev.mode = 0600;
  	ret = misc_register(&sep->aks_miscdev);
  	if (ret)
@@ -976,7 +991,7 @@
  	if (register_acm) {
  		sep->acm_miscdev.minor = MISC_DYNAMIC_MINOR;
  		sep->acm_miscdev.name = "t2-acm";
-@@ -1142,47 +1285,242 @@
+@@ -1142,47 +1290,244 @@ static int t2_sep_probe(struct pci_dev *pdev,
  	}
  	return 0;
  
@@ -985,6 +1000,8 @@
 +	t2_sep_stop(sep);
 +	return ret;
 +
++err_clear_master:
++	pci_clear_master(pdev);
  err_free_ool:
  	t2_sep_free_ool(sep);
  	sep->ool_in = NULL;
@@ -992,9 +1009,9 @@
 -	pci_clear_master(pdev);
 +	sep->acm_ool_in = NULL;
 +	sep->acm_ool_out = NULL;
-+	return ret;
-+}
-+
+ 	return ret;
+ }
+ 
 +static ssize_t activate_store(struct device *dev, struct device_attribute *attr,
 +			      const char *buf, size_t count)
 +{
@@ -1046,8 +1063,8 @@
 +out_sleep:
 +	unlock_system_sleep(sleep_flags);
 +	module_put(THIS_MODULE);
- 	return ret;
- }
++	return ret;
++}
 +static DEVICE_ATTR_WO(activate);
 +
 +static struct attribute *t2_sep_attrs[] = {
@@ -1068,7 +1085,7 @@
 +	}
 +	mutex_unlock(&sep->exchange_lock);
 +}
- 
++
  static void t2_sep_remove(struct pci_dev *pdev)
  {
  	struct t2_sep_transport *sep = pci_get_drvdata(pdev);

@@ -48,7 +48,7 @@ jobs:
             while IFS= read -r -d '' path; do
               package=${path%%/*}
               if [[ $path == .gitmodules ]]; then package=kernel; fi
-              if [[ $package == t2-touchid-setup || $path == .github/workflows/build.yml ]]; then
+              if [[ $package == t2-touchid-setup || $package == t2-touchid || $path == .github/workflows/build.yml ]]; then
                 recovery=true
               elif [[ $package == kernel || -f "$package/$package.spec" ]]; then
                 changed["$package"]=1
