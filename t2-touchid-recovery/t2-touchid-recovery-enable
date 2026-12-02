@@ -30,20 +30,34 @@ exec 9>/run/t2-keybag-trial.lock
 flock -n 9 || fail 'Another Touch ID recovery operation is running.'
 [[ ! -d /sys/module/t2_sep_transport && ! -d /sys/module/$module && ! -e /dev/t2-aks ]] ||
     fail 'A Touch ID transport is already loaded. Shut down before switching drivers.'
-/usr/libexec/t2-touchid-recovery/unlock --check
+sep_devices=()
+for device in /sys/bus/pci/devices/*; do
+    if [[ $(<"$device/vendor") == 0x106b && $(<"$device/device") == 0x1802 ]]; then
+        sep_devices+=("$device")
+    fi
+done
+[[ ${#sep_devices[@]} == 1 ]] || fail 'Expected exactly one Apple T2 SEP PCI device.'
+iommu_type=${sep_devices[0]}/iommu_group/type
+[[ -r $iommu_type && $(<"$iommu_type") == identity ]] ||
+    fail 'Deep sleep requires the SEP to use an identity-mapped IOMMU group.'
+macos_uid=$(/usr/libexec/t2-touchid-recovery/unlock --check-uid)
 systemctl is-active --quiet "$bridge" || fail 'KaiT2en is not running.'
 printf 'Waiting for KaiT2en to connect to the sensor…\n'
 deadline=$((SECONDS + 30))
 while :; do
     invocation=$(systemctl show "$bridge" --property=InvocationID --value)
     if [[ -n $invocation && -n $(journalctl -q -b -u "$bridge" -o cat -n 1 \
-        "_SYSTEMD_INVOCATION_ID=$invocation" --grep='^t2-touchid: BiometricKit session open$') ]]; then
+        "_SYSTEMD_INVOCATION_ID=$invocation" \
+        --grep='^t2-touchid: BiometricKit session open; recovery lockout protocol uid-v1$') ]]; then
         break
     fi
-    (( SECONDS < deadline )) || fail 'KaiT2en did not connect. The recovery driver has not started.'
+    (( SECONDS < deadline )) ||
+        fail 'KaiT2en did not connect with UID-tagged lockout support. The recovery driver has not started.'
     sleep 1
 done
 
+runtime=/run/t2-touchid-recovery
+install -d -m 0700 -- "$runtime"
 insmod "$file" register_ool=1 probe_capabilities=1 allow_deep_sleep=1
 shopt -s nullglob
 devices=(/sys/bus/pci/drivers/"$module"/????:??:??.?)
@@ -58,4 +72,5 @@ if ! printf '1\n' >"$sep/activate" ||
     [[ ! -c /dev/t2-aks || ! "$sep" -ef /sys/class/misc/t2-aks/device ]]; then
     fail 'Touch ID recovery activation failed. Shut down fully before trying again.'
 fi
+printf '%s\n' "$macos_uid" >"$runtime/active-uid"
 printf 'Touch ID recovery driver is ready.\n'

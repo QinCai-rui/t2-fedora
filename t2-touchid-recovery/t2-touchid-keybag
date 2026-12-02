@@ -60,13 +60,26 @@ case ${1:-} in
             fail 'Give the absolute path to the mounted, writable EFI partition.'
         output=$efi/$transfer_file
         [[ ! -e $output && ! -L $output ]] || fail "Already exists: $output"
+        [[ $(uname -s) == Darwin ]] || fail 'Export from the selected macOS account.'
+        macos_uid=$(id -u)
+        [[ $macos_uid =~ ^[1-9][0-9]{0,8}$ ]] || fail 'Export as the selected macOS user, without sudo.'
+        account=$(dscl . -read "/Users/$(id -un)" UniqueID GeneratedUID)
+        account_uid=$(awk '$1 == "UniqueID:" {print $2}' <<<"$account")
+        account_uuid=$(awk '$1 == "GeneratedUID:" {print $2}' <<<"$account")
+        [[ $account_uid == "$macos_uid" &&
+            $account_uuid =~ ^[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$ ]] ||
+            fail 'Could not identify the selected local macOS account.'
+        fingerprint=$(openssl x509 -in "$recipient" -noout -fingerprint -sha256)
+        printf '%s\n' "$fingerprint" >&2
         temp=$(mktemp "$efi/.t2-touchid-keybag.XXXXXXXX")
-        openssl smime -encrypt -binary -aes256 -outform DER "$recipient" <"$keybag" >"$temp"
+        { printf 'T2-TOUCHID-KEYBAG-1\n%s\n%s\n' "$macos_uid" "$account_uuid"; cat -- "$keybag"; } |
+            openssl smime -encrypt -binary -aes256 -outform DER "$recipient" >"$temp"
         digest=$(openssl dgst -sha256 -r <"$temp")
         mv -n -- "$temp" "$output"
         [[ ! -e $temp ]] || fail "Already exists: $output"
         temp=
         printf 'Encrypted keybag: %s\n' "$output"
+        printf 'macOS UID: %s\n' "$macos_uid"
         printf 'Encrypted keybag SHA-256: %s\n' "${digest%% *}"
         ;;
     import)
@@ -101,7 +114,7 @@ sys.stdout.buffer.write(encrypted)
 PY
         openssl smime -decrypt -binary -inform DER -in "$temp/keybag.p7m" \
             -recip "$state/recipient/recipient.pem" -inkey "$state/recipient/key.pem" |
-            /usr/libexec/t2-touchid-recovery/keybag-uuid >/dev/null
+            /usr/libexec/t2-touchid-recovery/keybag-uuid "$2" >/dev/null
         printf '%s\n' "$2" >"$temp/macos-uid"
         mv -nT -- "$temp" "$state/keybag"
         [[ ! -e $temp ]] || fail 'A keybag is already configured.'

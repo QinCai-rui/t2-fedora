@@ -36,7 +36,8 @@ podman run --rm --privileged -v "$PWD":/repo:z ghcr.io/t2linux/fedora-ci:45 /rep
 ```
 
 The build writes its output to `builddir/`. To build a supporting package, replace
-`kernel` with the name of the directory that contains its RPM spec file.
+`kernel` with the name of the directory that contains its RPM spec file. The
+Touch ID recovery trial uses a separate build in PR CI.
 
 ## Touch ID recovery trial
 

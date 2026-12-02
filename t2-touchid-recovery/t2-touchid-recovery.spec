@@ -6,7 +6,7 @@
 
 Name:           t2-touchid-recovery
 Version:        0.1
-Release:        1%{?dist}
+Release:        2%{?dist}
 Summary:        Opt-in Touch ID lockout recovery for Apple T2 Macs
 License:        GPL-2.0-only
 URL:            https://github.com/jmurth1234/t2-touchid-linux
@@ -81,5 +81,8 @@ install -dm0700 %{buildroot}%{_localstatedir}/lib/t2-touchid-recovery
 %attr(0700,root,root) %dir %{_localstatedir}/lib/t2-touchid-recovery
 
 %changelog
+* Wed Dec 02 2026 T2 Fedora contributors - 0.1-2
+- Verify the exported macOS account and use both keybag handles on retry.
+
 * Wed Dec 02 2026 T2 Fedora contributors - 0.1-1
 - Package the Touch ID recovery trial and encrypted keybag import.
