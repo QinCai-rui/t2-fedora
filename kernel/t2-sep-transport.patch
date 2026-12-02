@@ -252,10 +252,10 @@ index 0000000..41fcf03
 +#endif /* T2_AKS_PROTOCOL_H */
 diff --git a/drivers/misc/t2-sep/t2_sep_transport.c b/drivers/misc/t2-sep/t2_sep_transport.c
 new file mode 100644
-index 0000000..6620e52
+index 0000000..7d3d3f3
 --- /dev/null
 +++ b/drivers/misc/t2-sep/t2_sep_transport.c
-@@ -0,0 +1,1281 @@
+@@ -0,0 +1,1277 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Staged Intel T2 SEP mailbox/OOL transport bring-up.
@@ -1295,7 +1295,7 @@ index 0000000..6620e52
 +static int t2_sep_probe(struct pci_dev *pdev,
 +			const struct pci_device_id *id)
 +{
-+	struct t2_sep_transport *sep;
++	void __iomem *bar;
 +	u32 inbox, outbox;
 +	int ret;
 +
@@ -1306,10 +1306,23 @@ index 0000000..6620e52
 +	if (ret)
 +		return dev_err_probe(&pdev->dev, ret, "cannot enable PCI function\n");
 +
-+	ret = pcim_iomap_regions(pdev, BIT(T2_SEP_MAILBOX_BAR),
-+				 "t2_sep_transport");
-+	if (ret)
-+		return dev_err_probe(&pdev->dev, ret, "cannot map BAR4\n");
++	bar = pcim_iomap_region(pdev, T2_SEP_MAILBOX_BAR, "t2_sep_transport");
++	if (IS_ERR(bar))
++		return dev_err_probe(&pdev->dev, PTR_ERR(bar), "cannot map BAR4\n");
++
++	inbox = readl(bar + T2_SEP_INBOX_STATUS);
++	outbox = readl(bar + T2_SEP_OUTBOX_STATUS);
++	dev_info(&pdev->dev, "mailbox inbox=%#x empty=%u outbox=%#x full=%u\n",
++		 inbox, !!(inbox & T2_SEP_INBOX_EMPTY),
++		 outbox, !!(outbox & T2_SEP_OUTBOX_FULL));
++	return 0;
++}
++
++/* Intentionally not wired into probe until DMA teardown is verified. */
++static int __maybe_unused t2_sep_start_active(struct pci_dev *pdev, void __iomem *bar)
++{
++	struct t2_sep_transport *sep;
++	int ret;
 +
 +	sep = kzalloc(sizeof(*sep), GFP_KERNEL);
 +	if (!sep)
@@ -1319,24 +1332,10 @@ index 0000000..6620e52
 +	if (ret)
 +		return ret;
 +	sep->pdev = pdev;
-+	sep->bar = pcim_iomap_table(pdev)[T2_SEP_MAILBOX_BAR];
-+	if (!sep->bar)
-+		return -ENODEV;
++	sep->bar = bar;
 +	mutex_init(&sep->exchange_lock);
 +	atomic_set(&sep->acm_opened, 0);
 +	pci_set_drvdata(pdev, sep);
-+
-+	inbox = readl(sep->bar + T2_SEP_INBOX_STATUS);
-+	outbox = readl(sep->bar + T2_SEP_OUTBOX_STATUS);
-+	dev_info(&pdev->dev, "mailbox inbox=%#x empty=%u outbox=%#x full=%u\n",
-+		 inbox, !!(inbox & T2_SEP_INBOX_EMPTY),
-+		 outbox, !!(outbox & T2_SEP_OUTBOX_FULL));
-+
-+	if (!register_ool) {
-+		dev_info(&pdev->dev,
-+			 "observation-only mode; no DMA allocation or MMIO writes\n");
-+		return 0;
-+	}
 +
 +	ret = dma_set_mask_and_coherent(&pdev->dev,
 +					DMA_BIT_MASK(T2_SEP_DMA_BITS));
@@ -1479,12 +1478,10 @@ index 0000000..6620e52
 +	return ret;
 +}
 +
-+static void t2_sep_remove(struct pci_dev *pdev)
++static void __maybe_unused t2_sep_disconnect_active(struct pci_dev *pdev)
 +{
 +	struct t2_sep_transport *sep = pci_get_drvdata(pdev);
 +
-+	if (!sep || !register_ool)
-+		return;
 +	mutex_lock(&sep->exchange_lock);
 +	sep->disconnected = true;
 +	mutex_unlock(&sep->exchange_lock);
@@ -1511,7 +1508,6 @@ index 0000000..6620e52
 +	.name = "t2_sep_transport",
 +	.id_table = t2_sep_ids,
 +	.probe = t2_sep_probe,
-+	.remove = t2_sep_remove,
 +};
 +static int __init t2_sep_init(void)
 +{
