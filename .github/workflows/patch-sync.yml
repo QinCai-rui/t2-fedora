@@ -14,7 +14,7 @@ concurrency:
 
 env:
   PATCH_REPO: ${{ github.repository_owner }}/linux-t2-patches
-  FEDORA_CI: ghcr.io/t2linux/fedora-ci@sha256:739bf87e4504b0aae4afe79d053b687d9674e8f8dd36fce3ef69fffddfd4086e
+  FEDORA_CI: ghcr.io/t2linux/fedora-ci@sha256:f7ccae47d68ec9f8b225828f46277395adb563dffccc293ddc3b6a23eb6b5492
 
 jobs:
   check:
