@@ -63,6 +63,18 @@ the path should contain `kernel/drivers/misc/t2-sep/`, and
 `rpm -qf "$(modinfo -n t2_sep_transport)"` should report `kernel-modules-extra`
 for the running kernel.
 
+To check the PCI probe, load the module without parameters and inspect the
+kernel log for this boot:
+
+```bash
+sudo modprobe t2_sep_transport
+sudo journalctl -k -b --grep='t2_sep_transport.*mailbox inbox='
+```
+
+A `mailbox inbox=` entry confirms that the driver matched the SEP PCI function
+and read the status registers. A successful `modprobe` alone only confirms
+that the PCI driver registered.
+
 ## Kernel updates
 
 Builds track stable Fedora kernel updates and pin the
