@@ -41,14 +41,22 @@ The build writes its output to `builddir/`. To build a supporting package, repla
 ## Optional T2 Secure Enclave transport
 
 The T2 kernel builds `t2_sep_transport` as a loadable module and ships it in
-its matching `kernel-modules-extra` RPM. With the T2 kernel running, install
-`kernel-modules-extra-$(uname -r)` if needed. The module has no PCI autoload
-alias; an unlock helper must load it explicitly. The kernel package does not
-configure Touch ID or PAM.
+its matching `kernel-modules-extra` RPM. Each T2 kernel needs its own copy of
+that RPM to use the transport. With the target kernel running, install
+`kernel-modules-extra-$(uname -r)` if needed. PCI discovery does not load the
+driver. Loading it without parameters claims the PCI function and reads mailbox
+status; it does not enable DMA or create device nodes.
 
-If you previously installed a DKMS trial, check `modinfo -n t2_sep_transport`.
-The kernel's copy is under `kernel/drivers/misc/t2-sep/`; a copy under `extra/`
-or `updates/` may be the older trial.
+If you used the DKMS trial, run `dkms status t2_sep_transport`. If the trial RPM
+is installed (`rpm -q t2-sep-transport-dkms`), remove it with
+`sudo dnf remove t2-sep-transport-dkms`. For a manually registered trial, use
+`sudo dkms remove t2_sep_transport/<trial-version> --all`, replacing
+`<trial-version>` with the version from `dkms status`. Removing the files does
+not replace a running driver. Reboot into the target T2 kernel instead of
+forcing an active trial to unload. Then check `modinfo -n t2_sep_transport`:
+the path should contain `kernel/drivers/misc/t2-sep/`, and
+`rpm -qf "$(modinfo -n t2_sep_transport)"` should report `kernel-modules-extra`
+for the running kernel.
 
 ## Kernel updates
 
