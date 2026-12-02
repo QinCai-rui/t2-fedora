@@ -7,6 +7,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: build-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
 env:
   FEDORA_CI: ghcr.io/t2linux/fedora-ci@sha256:f7ccae47d68ec9f8b225828f46277395adb563dffccc293ddc3b6a23eb6b5492
 
@@ -61,7 +65,11 @@ jobs:
       - name: Build the Touch ID recovery trial
         if: steps.packages.outputs.recovery == 'true'
         run: |
-          docker run --rm -v "$PWD/t2-touchid-recovery:/src:ro" "$FEDORA_CI" bash -euo pipefail -c '
+          mkdir -p "$RUNNER_TEMP/touchid-recovery-rpms"
+          docker run --rm \
+            -v "$PWD/t2-touchid-recovery:/src:ro" \
+            -v "$RUNNER_TEMP/touchid-recovery-rpms:/out" \
+            "$FEDORA_CI" bash -euo pipefail -c '
             topdir=$(mktemp -d)
             mkdir "$topdir/SOURCES"
             cp /src/* "$topdir/SOURCES/"
@@ -74,7 +82,15 @@ jobs:
             spec=$topdir/SOURCES/t2-touchid-recovery.spec
             spectool -g -C "$topdir/SOURCES" "$spec"
             rpmbuild -ba --define "_topdir $topdir" "$spec"
+            cp "$topdir"/RPMS/x86_64/*.rpm "$topdir"/SRPMS/*.src.rpm /out/
           '
+
+      - uses: actions/upload-artifact@v7.0.2
+        if: steps.packages.outputs.recovery == 'true'
+        with:
+          name: touchid-recovery-rpms
+          path: ${{ runner.temp }}/touchid-recovery-rpms/*.rpm
+          if-no-files-found: error
 
       - name: Free disk space for the kernel
         if: contains(steps.packages.outputs.list, 'kernel') || steps.packages.outputs.list == 'all'
