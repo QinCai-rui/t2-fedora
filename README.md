@@ -57,8 +57,9 @@ If the trial RPM is installed (`rpm -q t2-sep-transport-dkms`), remove it with
 `sudo dnf remove t2-sep-transport-dkms`. For a manually registered trial, use
 `sudo dkms remove t2_sep_transport/<trial-version> --all`, replacing
 `<trial-version>` with the version from `dkms status`. Removing the files does
-not replace a running driver. Reboot into the target T2 kernel instead of
-forcing an active trial to unload. Then check `modinfo -n t2_sep_transport`:
+not replace a running driver. If the active trial is loaded, shut the Mac down
+fully before starting the target T2 kernel. Do not restart or force the trial
+to unload. Then check `modinfo -n t2_sep_transport`:
 the path should contain `kernel/drivers/misc/t2-sep/`, and
 `rpm -qf "$(modinfo -n t2_sep_transport)"` should report `kernel-modules-extra`
 for the running kernel.
