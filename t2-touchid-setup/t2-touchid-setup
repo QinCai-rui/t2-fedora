@@ -40,46 +40,76 @@ prepare_usb() (
     trap - EXIT HUP INT TERM
 
     printf '\nFiles are ready in %s.\n' "$transfer"
-    printf 'Exporter SHA-256: %s\n' "${digest%% *}"
+    printf 'Export script SHA-256: %s\n' "${digest%% *}"
     # shellcheck disable=SC2016
     printf '%s\n' \
-        'Save the certificate fingerprint and exporter SHA-256 separately from the USB drive.' \
+        'Save the certificate fingerprint and export script SHA-256 somewhere other than the USB drive.' \
         'Eject the USB drive. Shut the Mac down, then start macOS.' \
-        'Sign in to the account that owns the fingerprint and open Terminal.' \
+        'Sign in to the macOS account where you enrolled your fingerprint. Open Terminal.' \
         'Run these commands, replacing USB with the volume name. Do not use sudo.' \
         "  transfer=\"/Volumes/USB/$folder\"" \
         '  exporter=$(mktemp "${TMPDIR:-/tmp}/t2-touchid-export.XXXXXXXX")' \
         '  cp "$transfer/t2-touchid-keybag" "$exporter" && shasum -a 256 "$exporter"' \
-        'If the hash matches the exporter SHA-256 saved on Fedora, run:' \
+        'If the hash matches the export script SHA-256 you saved on Fedora, run:' \
         '  bash "$exporter" export "$transfer"' \
         '  rm -f "$exporter"' \
-        'Record the macOS UID and encrypted keybag SHA-256 that the exporter prints.' \
+        'Save the macOS UID and encrypted keybag SHA-256 somewhere other than the USB drive.' \
         'Eject the drive, shut down, and start Fedora. Run t2-touchid-setup import.'
 )
 
 import_keybag() {
     local input uid digest
-    printf '%s\n' 'Mount the transfer drive and have the UID and SHA-256 from macOS ready.'
+    printf '%s\n' 'Mount the USB drive and have the macOS UID and encrypted keybag SHA-256 from your export ready.'
     IFS= read -er -p "Full path to $encrypted: " input || exit 1
     [[ $input == /* ]] || fail 'Enter the full path to the encrypted keybag.'
     read -r -p 'macOS UID: ' uid || exit 1
-    [[ $uid =~ ^[1-9][0-9]{0,8}$ ]] || fail 'Enter the numeric UID printed by the exporter.'
+    [[ $uid =~ ^[1-9][0-9]{0,8}$ ]] || fail 'Enter the numeric macOS UID printed by the export script.'
     read -r -p 'Encrypted keybag SHA-256: ' digest || exit 1
-    [[ $digest =~ ^[0-9A-Fa-f]{64}$ ]] || fail 'Enter the 64-digit SHA-256 printed by the exporter.'
+    [[ $digest =~ ^[0-9A-Fa-f]{64}$ ]] || fail 'Enter the 64-character SHA-256 printed by the export script.'
     pkexec "$keybag" import "$uid" "$digest" "$input"
-    printf '%s\n' 'Eject the drive. To prepare for a test boot, run t2-touchid-setup enable.'
+    printf '%s\n' 'Eject the USB drive. Run t2-touchid-setup enable to enable Unlock Touch ID.'
 }
 
 import_existing() (
-    local input uid account legacy keys='' temp digest
+    local choice input='' uid account legacy keys='' temp digest status
+    local -a sources=(
+        'Reuse the keybag saved by a previous Touch ID setup on this Fedora installation'
+        'Import a separate keybag file'
+        'Cancel'
+    )
     printf '%s\n' \
-        'Use a user.kb from this Mac, an older encrypted backup, or the installed trial keybag.' \
-        'Use import instead for a keybag exported by t2-touchid-setup.' \
-        'Use the UID and GeneratedUID from the account that owns the fingerprint.' \
-        "On macOS, run: dscl . -read \"/Users/\$(id -un)\" UniqueID GeneratedUID"
-    IFS= read -er -p 'Full path to the existing keybag (Enter for the installed trial keybag): ' input || exit 1
-    [[ -z $input || ( $input == /* && -f $input && -r $input ) ]] ||
-        fail 'Enter the full path to a readable keybag.'
+        'Unlock Touch ID uses a file from macOS called a keybag.' \
+        'When setup imports that file, it keeps a copy on Fedora. If Unlock Touch ID was set up here before, choose option 1. No USB drive or file path is needed.' \
+        'If you have a separate keybag file, choose option 2.' \
+        'If you just exported a file to a USB drive, cancel here and run t2-touchid-setup import.' \
+        'For first-time setup without a keybag, cancel here and run t2-touchid-setup prepare.'
+    PS3='Choose an option: '
+    select choice in "${sources[@]}"; do
+        [[ -n $choice ]] && break
+        printf '%s\n' 'Choose a number from 1 to 3.' >&2
+    done
+    case ${choice:-} in
+        "${sources[0]}")
+            if pkexec "$keybag" migrate; then
+                return 0
+            else
+                status=$?
+                (( status == 3 )) || return "$status"
+            fi
+            printf '%s\n' 'The keybag saved on Fedora uses an older format. Confirm the macOS account to update it.'
+            ;;
+        "${sources[1]}")
+            printf '%s\n' 'Use a copy of user.kb from macOS, or an encrypted backup with its original key.pem and recipient.pem files.'
+            IFS= read -er -p 'Full path to the keybag file: ' input || exit 1
+            [[ $input == /* && -f $input && -r $input ]] ||
+                fail 'Enter the full path to a readable keybag file.'
+            ;;
+        "${sources[2]}") return 0 ;;
+        *) return 1 ;;
+    esac
+    printf '%s\n' \
+        'Fedora checks that the file belongs to the macOS account where you set up Touch ID. It needs two account IDs from macOS: UniqueID and GeneratedUID.' \
+        "In macOS Terminal, run: dscl . -read \"/Users/\$(id -un)\" UniqueID GeneratedUID"
     read -r -p 'macOS UID (UniqueID): ' uid || exit 1
     [[ $uid =~ ^[1-9][0-9]{0,8}$ ]] || fail 'Enter the numeric macOS account UID.'
     read -r -p 'macOS account UUID (GeneratedUID): ' account || exit 1
@@ -89,7 +119,7 @@ import_existing() (
         pkexec "$keybag" migrate "$uid" "$account"
         return
     fi
-    read -r -p 'Is this an older encrypted backup? [y/N] ' legacy || exit 1
+    read -r -p 'Is this an encrypted backup that came with key.pem and recipient.pem? [y/N] ' legacy || exit 1
     if [[ $legacy == [yY] || $legacy == [yY][eE][sS] ]]; then
         IFS= read -er -p 'Folder containing the original key.pem and recipient.pem: ' keys || exit 1
         [[ $keys == /* && -r $keys/key.pem && -r $keys/recipient.pem ]] ||
@@ -112,27 +142,25 @@ import_existing() (
     fi
     digest=$(sha256sum <"$temp/$encrypted")
     pkexec "$keybag" import "$uid" "${digest%% *}" "$temp/$encrypted"
-    printf '%s\n' 'To prepare for a test boot, run t2-touchid-setup enable.'
+    printf '%s\n' 'Run t2-touchid-setup enable to enable Unlock Touch ID.'
 )
 
-enable_recovery() {
+enable_unlock() {
     local answer
     printf '%s\n' \
-        'Use the matching Fedora kernel and a KaiT2en bridge with UID-tagged lockout support.' \
-        'After a full shutdown, start Fedora with these options for the test boot:' \
-        '  module_blacklist=t2_sep_transport nohibernate sysctl.kernel.kexec_load_disabled=1 mem_sleep_default=deep' \
-        'Stop any earlier trial notifier and run this from your Plasma session.' \
-        'After attempting activation, use Shut Down. Warm restart is unverified.'
-    read -r -p 'Enable Touch ID recovery for this boot? [y/N] ' answer || exit 1
+        'Run this from a terminal in KDE Plasma. Fedora will ask for administrator authentication.' \
+        'Hibernation is unavailable while Unlock Touch ID is active.'
+    read -r -p 'Enable Unlock Touch ID now and after restart? [y/N] ' answer || exit 1
     [[ $answer == [yY] || $answer == [yY][eE][sS] ]] || return 0
     systemctl --user show-environment >/dev/null ||
         fail 'Open a terminal in your Plasma session and try again.'
-    [[ -n $(journalctl -q -b -u kait2en-t2-touchid.service -o cat -n 1 \
-        --grep='^t2-touchid: Touch ID recovery lockout protocol uid-v1$') ]] ||
-        fail 'Your desktop user must be able to read the KaiT2en journal for this boot. Check journal access and the bridge version.'
-    pkexec /usr/bin/t2-touchid-recovery-enable
-    systemctl --user start t2-touchid-recovery-notify.service ||
-        fail 'The driver is active, but the notification failed to start. Run systemctl --user start t2-touchid-recovery-notify.service to retry.'
+    pkexec /usr/bin/t2-touchid-recovery-enable --persistent
+    source /usr/libexec/t2-touchid-recovery/service-guard
+    wait_touchid_protocol ||
+        fail 'Startup at boot is enabled, but the notification could not confirm the running Touch ID service. Check kait2en-t2-touchid.service and your access to its system log, then run t2-touchid-setup enable again.'
+    systemctl --user enable --now t2-touchid-recovery-notify.service ||
+        fail 'The driver is enabled, but the notification could not be enabled. Run t2-touchid-setup enable again to retry.'
+    printf '%s\n' 'Unlock Touch ID is enabled and will start when Fedora boots.'
     printf '%s\n' 'After a lockout, choose Unlock Touch ID and enter your macOS login password.'
 }
 
@@ -147,19 +175,25 @@ esac
 
 step=${1:-}
 if [[ -z $step ]]; then
-    printf 'Experimental Touch ID setup\nGuide: %s\n\n' "$guide"
-    printf '%s\n' 'For a new export, choose prepare first. If you have a backup, choose import-existing.'
+    printf '%s\n' 'Set up Unlock Touch ID' "Guide: $guide" \
+        'For first-time setup, start with prepare. When you return from macOS with the USB drive, choose import.' ''
     PS3='Choose a step: '
-    select step in prepare import import-existing enable quit; do
+    select step in \
+        'prepare: Start setup with a USB drive' \
+        'import: Finish setup using the file exported to your USB drive' \
+        'import-existing: Reuse a keybag from a previous setup or import a separate keybag file' \
+        'enable: Enable Unlock Touch ID now and after restart' \
+        'quit: Exit'; do
         [[ -n $step ]] && break
         printf '%s\n' 'Choose a number from 1 to 5.' >&2
     done
+    step=${step%%:*}
 fi
 
 case $step in
     prepare) prepare_usb ;;
     import) import_keybag ;;
     import-existing) import_existing ;;
-    enable) enable_recovery ;;
+    enable) enable_unlock ;;
     quit) exit 0 ;;
 esac

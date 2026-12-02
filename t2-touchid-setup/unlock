@@ -148,7 +148,7 @@ try_unlock() {
 }
 
 [[ $EUID == 0 ]] || fail 'Run through pkexec.'
-[[ -d $state/keybag ]] || fail 'Import your macOS keybag first.'
+[[ -d $state/keybag ]] || fail 'No keybag is saved on Fedora. Run t2-touchid-setup to import a keybag first.'
 # Open the directory once so a replacement cannot pair different imports.
 exec {import_fd}<"$state/keybag"
 imported=/proc/$$/fd/$import_fd
@@ -174,14 +174,15 @@ elif [[ $# != 0 || ! -t 0 || ! -t 1 ]]; then
 fi
 
 [[ -f $runtime/active-uid && $(<"$runtime/active-uid") == "$macos_uid" ]] ||
-    fail 'Activate the packaged Touch ID recovery driver with the selected keybag first.'
+    fail 'Unlock Touch ID is not active. Run t2-touchid-setup enable or check systemctl status t2-touchid-unlock.service.'
 ask_password
 exec 9>/run/t2-keybag-trial.lock
-flock -n 9 || fail 'Another Touch ID recovery operation is running.'
+flock -n 9 || fail 'Touch ID setup or unlock is already running. Wait for it to finish and try again.'
 driver=/sys/class/misc/t2-aks/device/driver
 [[ -c /dev/t2-aks && -L $driver && $(readlink -f "$driver") == */t2_sep_transport_trial ]] ||
-    fail 'Activate the Touch ID recovery driver first.'
-systemctl is-active --quiet "$bridge" || fail 'KaiT2en is not active.'
+    fail 'Run t2-touchid-setup enable before trying to unlock Touch ID.'
+systemctl is-active --quiet "$bridge" ||
+    fail 'The Touch ID service is not running. Check systemctl status kait2en-t2-touchid.service.'
 [[ $(findmnt -n -o FSTYPE /run) == tmpfs ]] || fail '/run is not RAM-backed.'
 
 source "$tools/service-guard"

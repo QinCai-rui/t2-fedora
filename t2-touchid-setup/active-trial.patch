@@ -8,8 +8,8 @@
 - * explicitly enables bus mastering, allocates the two 16 KiB AppleKeyStore
 - * endpoint-7 buffers, and registers them through SEP endpoint 0.  It does not
 - * issue an AppleKeyStore operation.
-+ * Private active-mode test build. Once the SEP has seen a DMA address,
-+ * keep the backing memory reserved and do not register again in this boot.
++ * Once the SEP has seen a DMA address, keep the backing memory reserved
++ * and do not register again in this boot.
   */
  
  #include <linux/atomic.h>
@@ -69,13 +69,13 @@
  
 +static atomic_t active_claimed = ATOMIC_INIT(0);
 +static bool activation_ready;
-+static bool deep_sleep_ready;
++static bool sleep_ready;
 +
  static bool register_ool;
  module_param(register_ool, bool, 0400);
  MODULE_PARM_DESC(register_ool,
 -	"Register endpoint-7 coherent buffers with SEP (default: false)");
-+	"Enable endpoint-7 DMA registration for the private test");
++	"Allow sharing memory with AppleKeyStore endpoint 7");
  
  static bool probe_capabilities;
  module_param(probe_capabilities, bool, 0400);
@@ -85,7 +85,7 @@
 +
 +static bool allow_deep_sleep;
 +module_param(allow_deep_sleep, bool, 0400);
-+MODULE_PARM_DESC(allow_deep_sleep, "Allow the private suspend-to-RAM test");
++MODULE_PARM_DESC(allow_deep_sleep, "Allow suspend-to-RAM with the transport active");
  
  static bool register_acm;
  module_param(register_acm, bool, 0400);
@@ -143,7 +143,7 @@
 +static void t2_sep_stop(struct t2_sep_transport *sep)
 +{
 +	sep->stopped = true;
-+	WRITE_ONCE(deep_sleep_ready, false);
++	WRITE_ONCE(sleep_ready, false);
 +	t2_sep_disable_dma(sep->pdev);
 +	dev_err(&sep->pdev->dev, "SEP transport stopped; no further requests this boot\n");
 +}
@@ -817,7 +817,7 @@
  	int ret;
  
  	if (pci_resource_len(pdev, T2_SEP_MAILBOX_BAR) < T2_SEP_BAR_MIN_SIZE)
-@@ -982,40 +1155,44 @@ static int t2_sep_probe(struct pci_dev *pdev,
+@@ -982,40 +1155,36 @@ static int t2_sep_probe(struct pci_dev *pdev,
  	ret = pcim_enable_device(pdev);
  	if (ret)
  		return dev_err_probe(&pdev->dev, ret, "cannot enable PCI function\n");
@@ -858,20 +858,13 @@
 +{
 +	struct pci_dev *pdev = sep->pdev;
 +	const u16 command_mask = PCI_COMMAND_MEMORY | PCI_COMMAND_MASTER;
-+	struct iommu_domain *domain;
 +	int ret;
  
 -	if (!register_ool) {
 -		dev_info(&pdev->dev,
 -			 "observation-only mode; no DMA allocation or MMIO writes\n");
 -		return 0;
-+	if (allow_deep_sleep) {
-+		/* Intel VT-d disables translation while entering platform sleep. */
-+		domain = iommu_get_domain_for_dev(&pdev->dev);
-+		if (!domain || domain->type != IOMMU_DOMAIN_IDENTITY)
-+			return dev_err_probe(&pdev->dev, -EOPNOTSUPP,
-+					     "deep sleep trial requires passthrough DMA\n");
- 	}
+-	}
  
  	ret = dma_set_mask_and_coherent(&pdev->dev,
  					DMA_BIT_MASK(T2_SEP_DMA_BITS));
@@ -881,7 +874,7 @@
  
  	sep->ool_in = dma_alloc_coherent(&pdev->dev, T2_SEP_OOL_SIZE,
  					 &sep->ool_in_dma, GFP_KERNEL);
-@@ -1042,70 +1219,46 @@ static int t2_sep_probe(struct pci_dev *pdev,
+@@ -1042,70 +1211,46 @@ static int t2_sep_probe(struct pci_dev *pdev,
  		}
  	}
  
@@ -973,7 +966,7 @@
  	}
  
  	sep->aks_miscdev.minor = MISC_DYNAMIC_MINOR;
-@@ -1115,14 +1268,9 @@ static int t2_sep_probe(struct pci_dev *pdev,
+@@ -1115,14 +1260,9 @@ static int t2_sep_probe(struct pci_dev *pdev,
  	sep->aks_miscdev.mode = 0600;
  	ret = misc_register(&sep->aks_miscdev);
  	if (ret)
@@ -991,7 +984,7 @@
  	if (register_acm) {
  		sep->acm_miscdev.minor = MISC_DYNAMIC_MINOR;
  		sep->acm_miscdev.name = "t2-acm";
-@@ -1142,47 +1290,244 @@ static int t2_sep_probe(struct pci_dev *pdev,
+@@ -1142,47 +1282,248 @@ static int t2_sep_probe(struct pci_dev *pdev,
  	}
  	return 0;
  
@@ -1046,8 +1039,8 @@
 +	posted = sep->registration_posted;
 +	if (!posted)
 +		atomic_set(&active_claimed, 0);
-+	if (!ret && allow_deep_sleep)
-+		WRITE_ONCE(deep_sleep_ready, true);
++	if (!ret && probe_capabilities)
++		WRITE_ONCE(sleep_ready, true);
 +	mutex_unlock(&sep->exchange_lock);
 +	if (posted) {
 +		/* Keep the module and runtime PM references for the rest of the boot. */
@@ -1080,8 +1073,10 @@
 +	mutex_lock(&sep->exchange_lock);
 +	sep->disconnected = true;
 +	if (sep->registration_posted) {
-+		WRITE_ONCE(deep_sleep_ready, false);
++		WRITE_ONCE(sleep_ready, false);
 +		t2_sep_disable_dma(pdev);
++		if (!pci_wait_for_pending_transaction(pdev))
++			dev_warn(&pdev->dev, "SEP PCI transactions still pending at shutdown\n");
 +	}
 +	mutex_unlock(&sep->exchange_lock);
 +}
@@ -1114,7 +1109,7 @@
 +{
 +	if (!atomic_read(&active_claimed))
 +		return NOTIFY_DONE;
-+	if (event == PM_SUSPEND_PREPARE && READ_ONCE(deep_sleep_ready))
++	if (event == PM_SUSPEND_PREPARE && READ_ONCE(sleep_ready))
 +		return NOTIFY_DONE;
 +	if (event == PM_SUSPEND_PREPARE || event == PM_HIBERNATION_PREPARE ||
 +	    event == PM_RESTORE_PREPARE) {
@@ -1128,14 +1123,17 @@
 +static int t2_sep_prepare_sleep(struct device *dev)
 +{
 +	struct t2_sep_transport *sep = dev_get_drvdata(dev);
++	struct iommu_domain *domain;
 +
-+	/* The PCI prepare phase knows the actual target, unlike the notifier. */
-+	if (sep->registration_posted &&
-+	    (!READ_ONCE(deep_sleep_ready) || pm_suspend_target_state != PM_SUSPEND_MEM)) {
-+		dev_warn(dev, "only the active deep sleep trial permits suspend\n");
-+		return -EBUSY;
-+	}
-+	return 0;
++	if (!sep->registration_posted || pm_suspend_target_state == PM_SUSPEND_TO_IDLE)
++		return 0;
++	/* Intel VT-d disables translation while entering platform sleep. */
++	domain = iommu_get_domain_for_dev(dev);
++	if (pm_suspend_target_state == PM_SUSPEND_MEM && allow_deep_sleep &&
++	    domain && domain->type == IOMMU_DOMAIN_IDENTITY)
++		return 0;
++	dev_warn(dev, "SEP transport cannot retain its DMA mappings in this sleep mode\n");
++	return -EBUSY;
 +}
 +
 +static int t2_sep_suspend(struct device *dev)
@@ -1150,7 +1148,7 @@
 +		return -EBUSY;
 +	if (!sep->registration_posted)
 +		goto out;
-+	if (!READ_ONCE(deep_sleep_ready) || pm_suspend_target_state != PM_SUSPEND_MEM ||
++	if (!READ_ONCE(sleep_ready) ||
 +	    sep->disconnected || sep->stopped || sep->aks_pending ||
 +	    pdev->current_state != PCI_D0) {
 +		ret = -EBUSY;
@@ -1170,12 +1168,12 @@
 +		ret = -EIO;
 +	if (ret) {
 +		pdev->state_saved = false;
-+		dev_err(dev, "could not quiesce SEP for deep sleep: %d\n", ret);
++		dev_err(dev, "could not quiesce SEP for suspend: %d\n", ret);
 +		t2_sep_stop(sep);
 +		goto out;
 +	}
 +	sep->resume_probe_pending = true;
-+	dev_info(dev, "SEP bus mastering disabled for deep sleep\n");
++	dev_info(dev, "SEP bus mastering disabled for suspend\n");
 +out:
 +	mutex_unlock(&sep->exchange_lock);
 +	return ret;
@@ -1206,6 +1204,7 @@
 +	.shutdown = t2_sep_shutdown,
 +	.dev_groups = t2_sep_groups,
 +	.driver = {
++		.pm = &t2_sep_pm_ops,
 +		.suppress_bind_attrs = true,
 +	},
  };
@@ -1216,7 +1215,7 @@
 +	int ret;
 +
 +	if (!register_ool) {
-+		pr_err("%s: loading the private test requires register_ool=1\n",
++		pr_err("%s: loading the SEP transport requires register_ool=1\n",
 +		       KBUILD_MODNAME);
 +		return -EINVAL;
 +	}
@@ -1224,8 +1223,6 @@
 +		return -EOPNOTSUPP;
 +	if (allow_deep_sleep && !probe_capabilities)
 +		return -EINVAL;
-+	if (allow_deep_sleep)
-+		t2_sep_driver.driver.pm = &t2_sep_pm_ops;
 +	ret = register_pm_notifier(&t2_sep_sleep_notifier);
 +	if (ret)
 +		return ret;

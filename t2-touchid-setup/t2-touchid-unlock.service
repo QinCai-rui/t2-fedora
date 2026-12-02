@@ -1,0 +1,11 @@
+[Unit]
+Description=Enable Unlock Touch ID
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/t2-touchid-recovery-enable
+RemainAfterExit=yes
+TimeoutStartSec=3min
+
+[Install]
+WantedBy=multi-user.target

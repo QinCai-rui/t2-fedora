@@ -15,7 +15,8 @@ unlock_keybag() {
         notify-send --app-name='Touch ID' 'Touch ID unlocked'
     else
         unset password
-        notify-send --app-name='Touch ID' 'Could not unlock Touch ID' 'Check the recovery service log before retrying.'
+        notify-send --app-name='Touch ID' 'Could not unlock Touch ID' \
+            'See the error in Terminal: journalctl --user -u t2-touchid-recovery-notify.service -b'
     fi
 }
 

@@ -1,5 +1,5 @@
 [Unit]
-Description=Touch ID lockout notifications
+Description=Unlock Touch ID notification
 PartOf=graphical-session.target
 
 [Service]
