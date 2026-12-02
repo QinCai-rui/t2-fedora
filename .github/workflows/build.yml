@@ -7,8 +7,12 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: build-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
 env:
-  FEDORA_CI: ghcr.io/t2linux/fedora-ci@sha256:739bf87e4504b0aae4afe79d053b687d9674e8f8dd36fce3ef69fffddfd4086e
+  FEDORA_CI: ghcr.io/t2linux/fedora-ci@sha256:f7ccae47d68ec9f8b225828f46277395adb563dffccc293ddc3b6a23eb6b5492
 
 jobs:
   build:
@@ -23,7 +27,7 @@ jobs:
 
       - name: Check build scripts
         run: |
-          for script in ./*.sh kernel/*.sh .github/scripts/*.sh; do
+          for script in ./*.sh kernel/*.sh .github/scripts/*.sh t2-touchid-setup/t2-touchid-{setup,keybag}; do
             bash -n "$script"
           done
           python -m py_compile .github/scripts/manage-copr.py
@@ -34,24 +38,62 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           git diff --name-only --no-renames -z "$BASE" HEAD > "$RUNNER_TEMP/changed-files"
+          recovery=false
           packages=()
           if ! git diff --quiet "$BASE" HEAD -- build-packages.sh; then
             packages=(all)
+            recovery=true
           else
             declare -A changed=()
             while IFS= read -r -d '' path; do
               package=${path%%/*}
               if [[ $path == .gitmodules ]]; then package=kernel; fi
-              if [[ $package == kernel || -f "$package/$package.spec" ]]; then
+              if [[ $package == t2-touchid-setup || $package == t2-touchid || $path == .github/workflows/build.yml ]]; then
+                recovery=true
+              elif [[ $package == kernel || -f "$package/$package.spec" ]]; then
                 changed["$package"]=1
               fi
             done < "$RUNNER_TEMP/changed-files"
+            if [[ $recovery == true ]]; then
+              changed[t2-touchid]=1
+            fi
             if [[ -n ${changed[t2fanrd]:-} ]]; then
               changed[rust-nonempty]=1
             fi
             packages=("${!changed[@]}")
           fi
           printf 'list=%s\n' "${packages[*]}" >> "$GITHUB_OUTPUT"
+          printf 'recovery=%s\n' "$recovery" >> "$GITHUB_OUTPUT"
+
+      - name: Build the Touch ID recovery trial
+        if: steps.packages.outputs.recovery == 'true'
+        run: |
+          mkdir -p "$RUNNER_TEMP/touchid-setup-rpms"
+          docker run --rm \
+            -v "$PWD/t2-touchid-setup:/src:ro" \
+            -v "$RUNNER_TEMP/touchid-setup-rpms:/out" \
+            "$FEDORA_CI" bash -euo pipefail -c '
+            topdir=$(mktemp -d)
+            mkdir "$topdir/SOURCES"
+            cp /src/* "$topdir/SOURCES/"
+            cd "$topdir"
+            headers=kernel-devel-7.3.6-310.t2.6.1.fc45.x86_64.rpm
+            curl -fsSL --retry 3 -o "$headers" \
+              "https://download.copr.fedorainfracloud.org/results/celery/t2-fedora/fedora-45-x86_64/11414013-kernel/$headers"
+            printf "92fe67bebcff1f95fe64f62539010702937e0b16ffe30bb78349886f7855bf13  %s\n" "$headers" | sha256sum --check
+            dnf -y --setopt=install_weak_deps=False install "./$headers" gcc make elfutils-libelf-devel
+            spec=$topdir/SOURCES/t2-touchid-setup.spec
+            spectool -g -C "$topdir/SOURCES" "$spec"
+            rpmbuild -ba --define "_topdir $topdir" "$spec"
+            cp "$topdir"/RPMS/x86_64/*.rpm "$topdir"/SRPMS/*.src.rpm /out/
+          '
+
+      - uses: actions/upload-artifact@v7.0.2
+        if: steps.packages.outputs.recovery == 'true'
+        with:
+          name: touchid-setup-rpms
+          path: ${{ runner.temp }}/touchid-setup-rpms/*.rpm
+          if-no-files-found: error
 
       - name: Free disk space for the kernel
         if: contains(steps.packages.outputs.list, 'kernel') || steps.packages.outputs.list == 'all'

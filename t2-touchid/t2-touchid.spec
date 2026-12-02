@@ -4,7 +4,7 @@
 
 Name:           t2-touchid
 Version:        0.1.0
-Release:        1%{?dist}
+Release:        4%{?dist}
 Summary:        Apple T2 Touch ID bridge for fprintd
 License:        GPL-3.0-or-later
 URL:            %{forgeurl}
@@ -13,6 +13,7 @@ Source1:        t2-touchid-network-setup
 Source2:        t2-touchid-network-setup.service
 Source3:        10-network-setup.conf
 Source4:        t2-touchid.nmconnection
+Patch0:         report-keybag-lockout.patch
 ExclusiveArch:  x86_64
 
 BuildRequires:  cargo-rpm-macros >= 24

@@ -1,0 +1,39 @@
+recovery_units=(fprintd.service kait2en-t2-touchid.service)
+restart_units=()
+guard_files=()
+
+pause_touchid() {
+    local unit directory file
+    local guard=$'[Service]\nExecCondition=+/usr/bin/flock -n -E 1 /run/t2-keybag-trial.lock /usr/bin/true'
+
+    for unit in "${recovery_units[@]}"; do
+        if systemctl is-active --quiet "$unit"; then restart_units+=("$unit"); fi
+        directory=/run/systemd/system/$unit.d
+        file=$directory/90-t2-touchid-recovery.conf
+        mkdir -p -- "$directory"
+        if [[ -e $file || -L $file ]]; then
+            [[ -f $file && ! -L $file && $(<"$file") == "$guard" ]] || return 1
+            guard_files+=("$file")
+        else
+            guard_files+=("$file")
+            printf '%s\n' "$guard" >"$file"
+        fi
+    done
+
+    # D-Bus can start fprintd again after a stop. The runtime condition keeps
+    # both services out of the SEP until the lock is released.
+    systemctl daemon-reload
+    systemctl stop "${recovery_units[@]}"
+}
+
+resume_touchid() {
+    local result=0
+    if (( ${#guard_files[@]} )); then
+        rm -f -- "${guard_files[@]}" || result=1
+        systemctl daemon-reload || result=1
+    fi
+    if (( ${#restart_units[@]} )); then
+        systemctl start "${restart_units[@]}" || result=1
+    fi
+    return "$result"
+}
