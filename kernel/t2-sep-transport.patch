@@ -4,8 +4,9 @@ Source: https://github.com/jmurth1234/t2-touchid-linux
 Commit: ea46d8a0aef3e73b0e2f747aa18721dbcd265bce
 
 Import only the kernel driver and its three private headers from src/.
-Wire it into Kbuild as a loadable module and omit MODULE_DEVICE_TABLE so
-PCI discovery does not bind it before userspace selects the load options.
+Build the driver as a loadable module without a PCI autoload alias. Downstream
+changes handle file and DMA lifetimes, bound mailbox waits, and restrict AKS
+operations. Only observation is supported until SEP DMA teardown is verified.
 
 diff --git a/drivers/misc/Kconfig b/drivers/misc/Kconfig
 index 7364931..c279759 100644
@@ -251,18 +252,16 @@ index 0000000..41fcf03
 +#endif /* T2_AKS_PROTOCOL_H */
 diff --git a/drivers/misc/t2-sep/t2_sep_transport.c b/drivers/misc/t2-sep/t2_sep_transport.c
 new file mode 100644
-index 0000000..b44cd34
+index 0000000..6620e52
 --- /dev/null
 +++ b/drivers/misc/t2-sep/t2_sep_transport.c
-@@ -0,0 +1,1189 @@
+@@ -0,0 +1,1281 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Staged Intel T2 SEP mailbox/OOL transport bring-up.
 + *
-+ * The default mode maps BAR4 and reports status only.  Setting register_ool=1
-+ * explicitly enables bus mastering, allocates the two 16 KiB AppleKeyStore
-+ * endpoint-7 buffers, and registers them through SEP endpoint 0.  It does not
-+ * issue an AppleKeyStore operation.
++ * The Fedora build supports observation only. Until DMA teardown has been
++ * verified, module initialization rejects all active transport modes.
 + */
 +
 +#include <linux/atomic.h>
@@ -275,6 +274,7 @@ index 0000000..b44cd34
 +#include <linux/dma-mapping.h>
 +#include <linux/hex.h>
 +#include <linux/io.h>
++#include <linux/kref.h>
 +#include <linux/ktime.h>
 +#include <linux/miscdevice.h>
 +#include <linux/mutex.h>
@@ -329,20 +329,18 @@ index 0000000..b44cd34
 +};
 +
 +struct t2_sep_transport {
++	struct kref refs;
++	bool disconnected;
 +	struct pci_dev *pdev;
 +	void __iomem *bar;
 +	void *ool_in;
 +	dma_addr_t ool_in_dma;
 +	void *ool_out;
 +	dma_addr_t ool_out_dma;
-+	bool ool_in_registered;
-+	bool ool_out_registered;
 +	void *acm_ool_in;
 +	dma_addr_t acm_ool_in_dma;
 +	void *acm_ool_out;
 +	dma_addr_t acm_ool_out_dma;
-+	bool acm_ool_in_registered;
-+	bool acm_ool_out_registered;
 +	struct miscdevice aks_miscdev;
 +	struct miscdevice acm_miscdev;
 +	struct mutex exchange_lock;
@@ -350,6 +348,9 @@ index 0000000..b44cd34
 +	u8 next_transaction;
 +	u64 acm_generation;
 +	bool acm_poisoned;
++	bool aks_pending;
++	bool acm_pending;
++	bool registration_posted;
 +	bool acm_context_active;
 +	u8 acm_context[T2_ACM_CONTEXT_SIZE];
 +	bool misc_registered;
@@ -359,17 +360,17 @@ index 0000000..b44cd34
 +static bool register_ool;
 +module_param(register_ool, bool, 0400);
 +MODULE_PARM_DESC(register_ool,
-+	"Register endpoint-7 coherent buffers with SEP (default: false)");
++	"Request endpoint-7 DMA registration (currently unsupported)");
 +
 +static bool probe_capabilities;
 +module_param(probe_capabilities, bool, 0400);
 +MODULE_PARM_DESC(probe_capabilities,
-+	"Issue one read-only AppleKeyStore capability query (default: false)");
++	"Request an AppleKeyStore capability query (currently unsupported)");
 +
 +static bool register_acm;
 +module_param(register_acm, bool, 0400);
 +MODULE_PARM_DESC(register_acm,
-+	"Register separate endpoint-10 ACM OOL buffers (default: false)");
++	"Request endpoint-10 DMA registration (currently unsupported)");
 +
 +static uint aks_platform_asid;
 +module_param(aks_platform_asid, uint, 0600);
@@ -430,12 +431,11 @@ index 0000000..b44cd34
 +	return 0;
 +}
 +
-+static int t2_sep_wait_outbox(struct t2_sep_transport *sep)
++static int t2_sep_wait_outbox(struct t2_sep_transport *sep, ktime_t deadline)
 +{
-+	unsigned int waited;
 +	u32 inbox, outbox;
 +
-+	for (waited = 0; waited < T2_SEP_TIMEOUT_US; waited += 100) {
++	while (ktime_before(ktime_get(), deadline)) {
 +		if (!(readl(sep->bar + T2_SEP_OUTBOX_STATUS) &
 +		      T2_SEP_OUTBOX_FULL))
 +			return 0;
@@ -450,11 +450,11 @@ index 0000000..b44cd34
 +}
 +
 +static int t2_sep_send(struct t2_sep_transport *sep,
-+		       const struct t2_sep_message *message)
++		       const struct t2_sep_message *message, ktime_t deadline)
 +{
 +	int ret;
 +
-+	ret = t2_sep_wait_outbox(sep);
++	ret = t2_sep_wait_outbox(sep, deadline);
 +	if (ret)
 +		return ret;
 +
@@ -467,12 +467,11 @@ index 0000000..b44cd34
 +}
 +
 +static int t2_sep_receive(struct t2_sep_transport *sep,
-+			  struct t2_sep_message *message)
++			  struct t2_sep_message *message, ktime_t deadline)
 +{
-+	unsigned int waited;
 +	u32 inbox, outbox;
 +
-+	for (waited = 0; waited < T2_SEP_TIMEOUT_US; waited += 100) {
++	while (ktime_before(ktime_get(), deadline)) {
 +		if (!(readl(sep->bar + T2_SEP_INBOX_STATUS) &
 +		      T2_SEP_INBOX_EMPTY)) {
 +			message->word[0] = readl(sep->bar + T2_SEP_INBOX_DATA + 0x0);
@@ -495,6 +494,7 @@ index 0000000..b44cd34
 +static int t2_sep_control(struct t2_sep_transport *sep, u8 target_endpoint,
 +			  u8 opcode, u8 tag, dma_addr_t dma, size_t size)
 +{
++	ktime_t deadline = ktime_add_us(ktime_get(), T2_SEP_TIMEOUT_US);
 +	struct t2_sep_message request = { };
 +	struct t2_sep_message reply;
 +	unsigned int skipped = 0;
@@ -510,12 +510,13 @@ index 0000000..b44cd34
 +	request.word[1] = lower_32_bits(dma >> PAGE_SHIFT);
 +	request.word[2] = size;
 +
-+	ret = t2_sep_send(sep, &request);
++	ret = t2_sep_send(sep, &request, deadline);
 +	if (ret)
 +		return ret;
++	sep->registration_posted = true;
 +
 +	for (;;) {
-+		ret = t2_sep_receive(sep, &reply);
++		ret = t2_sep_receive(sep, &reply, deadline);
 +		if (ret)
 +			return ret;
 +
@@ -599,7 +600,6 @@ index 0000000..b44cd34
 +	case 0x03: /* load_keybag */
 +	case 0x04: /* change_lock_state */
 +	case 0x06: /* read-only copy_keybag_uuid */
-+	case 0x0d: /* make_system_keybag */
 +	case 0x19: /* get_device_state */
 +	case 0x21: /* bounded verify_secret_v1, with optional ACM context */
 +	case T2_SEP_AKS_GET_CAPABILITIES:
@@ -616,6 +616,7 @@ index 0000000..b44cd34
 +				  size_t *response_body_length,
 +				  s8 *sep_status_out)
 +{
++	ktime_t deadline = ktime_add_us(ktime_get(), T2_SEP_TIMEOUT_US);
 +	struct t2_aks_header_v2 *header;
 +	struct t2_sep_message request = { };
 +	struct t2_sep_message reply;
@@ -627,6 +628,8 @@ index 0000000..b44cd34
 +	int ret;
 +
 +	*sep_status_out = 0;
++	if (sep->aks_pending)
++		return -ESHUTDOWN;
 +	if (!t2_aks_operation_allowed(operation))
 +		return -EACCES;
 +	if (operation == 0x06 &&
@@ -668,12 +671,13 @@ index 0000000..b44cd34
 +	request.word[0] = T2_SEP_AKS_ENDPOINT | (operation << 8) |
 +		(transaction << 16);
 +	request.word[1] = request_length << 16;
-+	ret = t2_sep_send(sep, &request);
++	ret = t2_sep_send(sep, &request, deadline);
 +	if (ret)
 +		return ret;
 +
++	sep->aks_pending = true;
 +	for (;;) {
-+		ret = t2_sep_receive(sep, &reply);
++		ret = t2_sep_receive(sep, &reply, deadline);
 +		if (ret)
 +			return ret;
 +		if ((reply.word[0] & 0xff) == T2_SEP_AKS_ENDPOINT &&
@@ -685,6 +689,7 @@ index 0000000..b44cd34
 +	}
 +
 +	/* EP7 reply: endpoint, operation|response, transaction, signed status. */
++	sep->aks_pending = false;
 +	reply_status = (s8)(reply.word[0] >> 24);
 +	if (reply_status) {
 +		*sep_status_out = reply_status;
@@ -730,12 +735,41 @@ index 0000000..b44cd34
 +	return 0;
 +}
 +
++static void t2_sep_release_state(struct kref *ref)
++{
++	struct t2_sep_transport *sep = container_of(ref, struct t2_sep_transport, refs);
++
++	kfree_sensitive(sep);
++}
++
++static void t2_sep_put(void *data)
++{
++	struct t2_sep_transport *sep = data;
++
++	kref_put(&sep->refs, t2_sep_release_state);
++}
++
++static int t2_aks_open(struct inode *inode, struct file *file)
++{
++	struct miscdevice *misc = file->private_data;
++	struct t2_sep_transport *sep = container_of(misc, struct t2_sep_transport, aks_miscdev);
++
++	/* misc_open holds misc_mtx until this returns; deregistration waits. */
++	kref_get(&sep->refs);
++	file->private_data = sep;
++	return nonseekable_open(inode, file);
++}
++
++static int t2_aks_release(struct inode *inode, struct file *file)
++{
++	t2_sep_put(file->private_data);
++	return 0;
++}
++
 +static long t2_aks_ioctl(struct file *file, unsigned int command,
 +			 unsigned long argument)
 +{
-+	struct miscdevice *misc = file->private_data;
-+	struct t2_sep_transport *sep = container_of(misc,
-+		struct t2_sep_transport, aks_miscdev);
++	struct t2_sep_transport *sep = file->private_data;
 +	struct t2_aks_ioc_exchange exchange;
 +	void __user *user_argument = (void __user *)argument;
 +	void *request = NULL;
@@ -743,6 +777,8 @@ index 0000000..b44cd34
 +	size_t response_length;
 +	int ret;
 +
++	if (!capable(CAP_SYS_ADMIN))
++		return -EPERM;
 +	if (command != T2_AKS_IOC_EXCHANGE)
 +		return -ENOTTY;
 +	if (copy_from_user(&exchange, user_argument, sizeof(exchange)))
@@ -766,6 +802,11 @@ index 0000000..b44cd34
 +	ret = mutex_lock_interruptible(&sep->exchange_lock);
 +	if (ret)
 +		goto out_free;
++	if (sep->disconnected) {
++		mutex_unlock(&sep->exchange_lock);
++		ret = -ENODEV;
++		goto out_free;
++	}
 +	ret = t2_aks_exchange_locked(sep, exchange.operation, request,
 +				     exchange.request_length, &response,
 +				     &response_length, &exchange.sep_status);
@@ -791,8 +832,10 @@ index 0000000..b44cd34
 +		ret = -EFAULT;
 +out_unlock:
 +	/* The reply may contain a private keybag UUID or state dictionary. */
-+	memzero_explicit(sep->ool_in, T2_SEP_OOL_SIZE);
-+	memzero_explicit(sep->ool_out, T2_SEP_OOL_SIZE);
++	if (!sep->aks_pending) {
++		memzero_explicit(sep->ool_in, T2_SEP_OOL_SIZE);
++		memzero_explicit(sep->ool_out, T2_SEP_OOL_SIZE);
++	}
 +	mutex_unlock(&sep->exchange_lock);
 +out_free:
 +	if (request) {
@@ -804,6 +847,8 @@ index 0000000..b44cd34
 +
 +static const struct file_operations t2_aks_fops = {
 +	.owner = THIS_MODULE,
++	.open = t2_aks_open,
++	.release = t2_aks_release,
 +	.unlocked_ioctl = t2_aks_ioctl,
 +	.compat_ioctl = compat_ptr_ioctl,
 +};
@@ -913,6 +958,7 @@ index 0000000..b44cd34
 +				  size_t *response_body_length,
 +				  u32 *response_info)
 +{
++	ktime_t deadline = ktime_add_us(ktime_get(), T2_SEP_TIMEOUT_US);
 +	struct t2_sep_message request = { };
 +	struct t2_sep_message reply;
 +	unsigned int skipped = 0;
@@ -930,12 +976,13 @@ index 0000000..b44cd34
 +	request.word[0] = T2_SEP_ACM_ENDPOINT | (request_code << 8) |
 +		(request_body_length << 16);
 +	request.word[1] = request_info;
-+	ret = t2_sep_send(sep, &request);
++	ret = t2_sep_send(sep, &request, deadline);
 +	if (ret)
 +		return ret;
 +
++	sep->acm_pending = true;
 +	for (;;) {
-+		ret = t2_sep_receive(sep, &reply);
++		ret = t2_sep_receive(sep, &reply, deadline);
 +		if (ret) {
 +			t2_acm_poison_locked(sep);
 +			return ret;
@@ -949,6 +996,7 @@ index 0000000..b44cd34
 +		}
 +	}
 +
++	sep->acm_pending = false;
 +	reply_length = reply.word[0] >> 16;
 +	if (reply_length > T2_SEP_OOL_SIZE) {
 +		t2_acm_poison_locked(sep);
@@ -963,9 +1011,7 @@ index 0000000..b44cd34
 +static long t2_acm_ioctl(struct file *file, unsigned int command,
 +			 unsigned long argument)
 +{
-+	struct miscdevice *misc = file->private_data;
-+	struct t2_sep_transport *sep = container_of(misc,
-+		struct t2_sep_transport, acm_miscdev);
++	struct t2_sep_transport *sep = file->private_data;
 +	void __user *user_argument = (void __user *)argument;
 +	struct t2_acm_ioc_exchange exchange;
 +	struct t2_acm_ioc_info info = { };
@@ -981,6 +1027,10 @@ index 0000000..b44cd34
 +		ret = mutex_lock_interruptible(&sep->exchange_lock);
 +		if (ret)
 +			return ret;
++		if (sep->disconnected) {
++			mutex_unlock(&sep->exchange_lock);
++			return -ENODEV;
++		}
 +		info.generation = sep->acm_generation;
 +		info.capacity = T2_SEP_OOL_SIZE;
 +		if (sep->acm_poisoned)
@@ -1012,6 +1062,11 @@ index 0000000..b44cd34
 +	ret = mutex_lock_interruptible(&sep->exchange_lock);
 +	if (ret)
 +		goto out;
++	if (sep->disconnected) {
++		mutex_unlock(&sep->exchange_lock);
++		ret = -ENODEV;
++		goto out;
++	}
 +	if (exchange.generation != sep->acm_generation) {
 +		exchange.generation = sep->acm_generation;
 +		ret = -ESTALE;
@@ -1048,8 +1103,10 @@ index 0000000..b44cd34
 +	if (copy_to_user(user_argument, &exchange, sizeof(exchange)))
 +		ret = -EFAULT;
 +out_unlock:
-+	memzero_explicit(sep->acm_ool_in, T2_SEP_OOL_SIZE);
-+	memzero_explicit(sep->acm_ool_out, T2_SEP_OOL_SIZE);
++	if (!sep->acm_pending) {
++		memzero_explicit(sep->acm_ool_in, T2_SEP_OOL_SIZE);
++		memzero_explicit(sep->acm_ool_out, T2_SEP_OOL_SIZE);
++	}
 +	mutex_unlock(&sep->exchange_lock);
 +out:
 +	memzero_explicit(request, exchange.request_length);
@@ -1071,14 +1128,16 @@ index 0000000..b44cd34
 +	ret = nonseekable_open(inode, file);
 +	if (ret)
 +		atomic_set(&sep->acm_opened, 0);
++	else {
++		kref_get(&sep->refs);
++		file->private_data = sep;
++	}
 +	return ret;
 +}
 +
 +static int t2_acm_release(struct inode *inode, struct file *file)
 +{
-+	struct miscdevice *misc = file->private_data;
-+	struct t2_sep_transport *sep = container_of(misc,
-+		struct t2_sep_transport, acm_miscdev);
++	struct t2_sep_transport *sep = file->private_data;
 +	u8 request[8 + T2_ACM_CONTEXT_SIZE] = {
 +		'D', 'R', 'C', 'S', 0x02, 0, 0, 1,
 +	};
@@ -1090,6 +1149,8 @@ index 0000000..b44cd34
 +	(void)inode;
 +
 +	mutex_lock(&sep->exchange_lock);
++	if (sep->disconnected)
++		goto out_unlock;
 +	if (sep->acm_context_active && !sep->acm_poisoned) {
 +		memcpy(request + 8, sep->acm_context,
 +		       sizeof(sep->acm_context));
@@ -1105,11 +1166,15 @@ index 0000000..b44cd34
 +				t2_acm_poison_locked(sep);
 +		}
 +	}
-+	memzero_explicit(sep->acm_ool_in, T2_SEP_OOL_SIZE);
-+	memzero_explicit(sep->acm_ool_out, T2_SEP_OOL_SIZE);
++	if (!sep->acm_pending) {
++		memzero_explicit(sep->acm_ool_in, T2_SEP_OOL_SIZE);
++		memzero_explicit(sep->acm_ool_out, T2_SEP_OOL_SIZE);
++	}
++out_unlock:
 +	mutex_unlock(&sep->exchange_lock);
 +	memzero_explicit(request, sizeof(request));
 +	atomic_set(&sep->acm_opened, 0);
++	t2_sep_put(sep);
 +	return 0;
 +}
 +
@@ -1123,6 +1188,7 @@ index 0000000..b44cd34
 +
 +static int t2_aks_probe_capabilities(struct t2_sep_transport *sep)
 +{
++	ktime_t deadline = ktime_add_us(ktime_get(), T2_SEP_TIMEOUT_US);
 +	struct t2_aks_header_v1 *header;
 +	struct t2_sep_message request = { };
 +	struct t2_sep_message reply;
@@ -1153,12 +1219,12 @@ index 0000000..b44cd34
 +	request.word[0] = T2_SEP_AKS_ENDPOINT |
 +		(T2_SEP_AKS_GET_CAPABILITIES << 8) | (transaction << 16);
 +	request.word[1] = T2_SEP_AKS_CAP_REQ_SIZE << 16;
-+	ret = t2_sep_send(sep, &request);
++	ret = t2_sep_send(sep, &request, deadline);
 +	if (ret)
 +		return ret;
 +
 +	for (;;) {
-+		ret = t2_sep_receive(sep, &reply);
++		ret = t2_sep_receive(sep, &reply, deadline);
 +		if (ret)
 +			return ret;
 +		if ((reply.word[0] & 0xff) == T2_SEP_AKS_ENDPOINT &&
@@ -1245,9 +1311,13 @@ index 0000000..b44cd34
 +	if (ret)
 +		return dev_err_probe(&pdev->dev, ret, "cannot map BAR4\n");
 +
-+	sep = devm_kzalloc(&pdev->dev, sizeof(*sep), GFP_KERNEL);
++	sep = kzalloc(sizeof(*sep), GFP_KERNEL);
 +	if (!sep)
 +		return -ENOMEM;
++	kref_init(&sep->refs);
++	ret = devm_add_action_or_reset(&pdev->dev, t2_sep_put, sep);
++	if (ret)
++		return ret;
 +	sep->pdev = pdev;
 +	sep->bar = pcim_iomap_table(pdev)[T2_SEP_MAILBOX_BAR];
 +	if (!sep->bar)
@@ -1272,7 +1342,6 @@ index 0000000..b44cd34
 +					DMA_BIT_MASK(T2_SEP_DMA_BITS));
 +	if (ret)
 +		return dev_err_probe(&pdev->dev, ret, "no usable 44-bit DMA mask\n");
-+	pci_set_master(pdev);
 +
 +	sep->ool_in = dma_alloc_coherent(&pdev->dev, T2_SEP_OOL_SIZE,
 +					 &sep->ool_in_dma, GFP_KERNEL);
@@ -1299,12 +1368,18 @@ index 0000000..b44cd34
 +		}
 +	}
 +
++	pci_set_master(pdev);
 +	ret = t2_sep_control(sep, T2_SEP_AKS_ENDPOINT,
 +			 T2_SEP_CMSG_SET_OOL_IN, 1,
 +				 sep->ool_in_dma, T2_SEP_OOL_SIZE);
-+	if (ret)
-+		goto err_free_ool;
-+	sep->ool_in_registered = true;
++	if (ret) {
++		if (!sep->registration_posted)
++			goto err_free_ool;
++		/* A timeout does not revoke the DMA address we just posted. */
++		dev_err(&pdev->dev, "DMA registration outcome unknown; endpoints disabled\n");
++		__module_get(THIS_MODULE);
++		return 0;
++	}
 +	ret = t2_sep_control(sep, T2_SEP_AKS_ENDPOINT,
 +			 T2_SEP_CMSG_SET_OOL_OUT, 2,
 +				 sep->ool_out_dma, T2_SEP_OOL_SIZE);
@@ -1319,7 +1394,6 @@ index 0000000..b44cd34
 +		__module_get(THIS_MODULE);
 +		return 0;
 +	}
-+	sep->ool_out_registered = true;
 +	if (register_acm) {
 +		ret = t2_sep_control(sep, T2_SEP_ACM_ENDPOINT,
 +				 T2_SEP_CMSG_SET_OOL_IN, 3,
@@ -1330,7 +1404,6 @@ index 0000000..b44cd34
 +			__module_get(THIS_MODULE);
 +			return 0;
 +		}
-+		sep->acm_ool_in_registered = true;
 +		ret = t2_sep_control(sep, T2_SEP_ACM_ENDPOINT,
 +				 T2_SEP_CMSG_SET_OOL_OUT, 4,
 +				 sep->acm_ool_out_dma, T2_SEP_OOL_SIZE);
@@ -1340,7 +1413,6 @@ index 0000000..b44cd34
 +			__module_get(THIS_MODULE);
 +			return 0;
 +		}
-+		sep->acm_ool_out_registered = true;
 +		sep->acm_generation = 1;
 +	}
 +	/* SEP retains both DMA addresses, so prevent unsafe module removal. */
@@ -1400,10 +1472,10 @@ index 0000000..b44cd34
 +	return 0;
 +
 +err_free_ool:
++	pci_clear_master(pdev);
 +	t2_sep_free_ool(sep);
 +	sep->ool_in = NULL;
 +	sep->ool_out = NULL;
-+	pci_clear_master(pdev);
 +	return ret;
 +}
 +
@@ -1413,18 +1485,20 @@ index 0000000..b44cd34
 +
 +	if (!sep || !register_ool)
 +		return;
++	mutex_lock(&sep->exchange_lock);
++	sep->disconnected = true;
++	mutex_unlock(&sep->exchange_lock);
 +	if (sep->misc_registered)
 +		misc_deregister(&sep->aks_miscdev);
 +	if (sep->acm_misc_registered)
 +		misc_deregister(&sep->acm_miscdev);
-+	if (sep->ool_in_registered || sep->ool_out_registered ||
-+	    sep->acm_ool_in_registered || sep->acm_ool_out_registered) {
++	pci_clear_master(pdev);
++	if (sep->registration_posted) {
 +		dev_warn(&pdev->dev,
 +			 "retaining SEP-registered DMA memory until reboot\n");
 +		return;
 +	}
 +	t2_sep_free_ool(sep);
-+	pci_clear_master(pdev);
 +}
 +
 +static const struct pci_device_id t2_sep_ids[] = {
@@ -1439,7 +1513,26 @@ index 0000000..b44cd34
 +	.probe = t2_sep_probe,
 +	.remove = t2_sep_remove,
 +};
-+module_pci_driver(t2_sep_driver);
++static int __init t2_sep_init(void)
++{
++	/*
++	 * The mailbox protocol has no verified way to revoke a posted DMA
++	 * address on detach, suspend or kexec. Refuse active mode before the
++	 * PCI driver binds, rather than silently falling back to observation.
++	 */
++	if (register_ool || register_acm || probe_capabilities) {
++		pr_err("t2_sep_transport: active mode requires verified DMA teardown\n");
++		return -EOPNOTSUPP;
++	}
++	return pci_register_driver(&t2_sep_driver);
++}
++module_init(t2_sep_init);
++
++static void __exit t2_sep_exit(void)
++{
++	pci_unregister_driver(&t2_sep_driver);
++}
++module_exit(t2_sep_exit);
 +
 +MODULE_AUTHOR("T2 Touch ID Linux research project");
 +MODULE_DESCRIPTION("Staged Apple T2 SEP mailbox and OOL transport");

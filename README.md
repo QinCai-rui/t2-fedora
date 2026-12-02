@@ -47,8 +47,13 @@ that RPM to use the transport. With the target kernel running, install
 driver. Loading it without parameters claims the PCI function and reads mailbox
 status; it does not enable DMA or create device nodes.
 
-If you used the DKMS trial, run `dkms status t2_sep_transport`. If the trial RPM
-is installed (`rpm -q t2-sep-transport-dkms`), remove it with
+This candidate supports observation only. It rejects `register_ool=1`,
+`register_acm=1`, and `probe_capabilities=1` at module load because there is
+no verified procedure to revoke a DMA address retained by the SEP. It cannot
+unlock Touch ID or replace a working active-mode DKMS trial.
+
+If you intend to switch to observation only, run `dkms status t2_sep_transport`.
+If the trial RPM is installed (`rpm -q t2-sep-transport-dkms`), remove it with
 `sudo dnf remove t2-sep-transport-dkms`. For a manually registered trial, use
 `sudo dkms remove t2_sep_transport/<trial-version> --all`, replacing
 `<trial-version>` with the version from `dkms status`. Removing the files does
