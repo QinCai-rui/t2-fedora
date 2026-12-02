@@ -18,7 +18,7 @@ fail() {
 }
 
 prepare_usb() (
-    local mount transfer stage
+    local mount transfer stage digest
     printf '%s\n' 'Mount a USB drive that both Fedora and macOS can write to.'
     IFS= read -er -p 'Mounted USB path (for example /run/media/you/USB): ' mount || exit 1
     if [[ $mount != /* || ! -w $mount ]] || ! mountpoint -q -- "$mount"; then
@@ -33,18 +33,26 @@ prepare_usb() (
     trap 'exit 130' HUP INT TERM
     # pkexec reads the private state; the desktop user writes to the USB drive.
     pkexec "$keybag" init >"$stage/recipient.pem"
+    digest=$(sha256sum <"$keybag")
     cp -- "$keybag" "$stage/t2-touchid-keybag"
     mv -nT -- "$stage" "$transfer"
     [[ ! -e $stage ]] || fail "$transfer already exists."
     trap - EXIT HUP INT TERM
 
     printf '\nFiles are ready in %s.\n' "$transfer"
+    printf 'Exporter SHA-256: %s\n' "${digest%% *}"
+    # shellcheck disable=SC2016
     printf '%s\n' \
-        'Keep a separate copy of the certificate fingerprint printed above.' \
+        'Save the certificate fingerprint and exporter SHA-256 separately from the USB drive.' \
         'Eject the USB drive. Shut the Mac down, then start macOS.' \
         'Sign in to the account that owns the fingerprint and open Terminal.' \
-        'Run the following command, replacing USB with the volume name. Do not use sudo.' \
-        "  bash \"/Volumes/USB/$folder/t2-touchid-keybag\" export" \
+        'Run these commands, replacing USB with the volume name. Do not use sudo.' \
+        "  transfer=\"/Volumes/USB/$folder\"" \
+        '  exporter=$(mktemp "${TMPDIR:-/tmp}/t2-touchid-export.XXXXXXXX")' \
+        '  cp "$transfer/t2-touchid-keybag" "$exporter" && shasum -a 256 "$exporter"' \
+        'If the hash matches the exporter SHA-256 saved on Fedora, run:' \
+        '  bash "$exporter" export "$transfer"' \
+        '  rm -f "$exporter"' \
         'Record the macOS UID and encrypted keybag SHA-256 that the exporter prints.' \
         'Eject the drive, shut down, and start Fedora. Run t2-touchid-setup import.'
 )
@@ -65,17 +73,22 @@ import_keybag() {
 import_existing() (
     local input uid account legacy keys='' temp digest
     printf '%s\n' \
-        'Use a user.kb from this Mac or an older encrypted backup of that file.' \
+        'Use a user.kb from this Mac, an older encrypted backup, or the installed trial keybag.' \
         'Use import instead for a keybag exported by t2-touchid-setup.' \
         'Use the UID and GeneratedUID from the account that owns the fingerprint.' \
         "On macOS, run: dscl . -read \"/Users/\$(id -un)\" UniqueID GeneratedUID"
-    IFS= read -er -p 'Full path to the existing keybag: ' input || exit 1
-    [[ $input == /* && -f $input && -r $input ]] || fail 'Enter the full path to a readable keybag.'
+    IFS= read -er -p 'Full path to the existing keybag (Enter for the installed trial keybag): ' input || exit 1
+    [[ -z $input || ( $input == /* && -f $input && -r $input ) ]] ||
+        fail 'Enter the full path to a readable keybag.'
     read -r -p 'macOS UID (UniqueID): ' uid || exit 1
     [[ $uid =~ ^[1-9][0-9]{0,8}$ ]] || fail 'Enter the numeric macOS account UID.'
     read -r -p 'macOS account UUID (GeneratedUID): ' account || exit 1
     [[ $account =~ ^[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$ ]] ||
         fail 'Enter the GeneratedUID of the macOS account.'
+    if [[ -z $input ]]; then
+        pkexec "$keybag" migrate "$uid" "$account"
+        return
+    fi
     read -r -p 'Is this an older encrypted backup? [y/N] ' legacy || exit 1
     if [[ $legacy == [yY] || $legacy == [yY][eE][sS] ]]; then
         IFS= read -er -p 'Folder containing the original key.pem and recipient.pem: ' keys || exit 1
@@ -84,6 +97,7 @@ import_existing() (
     fi
 
     umask 077
+    ulimit -c 0
     temp=$(mktemp -d)
     trap 'rm -f -- "$temp/recipient.pem" "$temp/$encrypted"; rmdir -- "$temp"' EXIT
     trap 'exit 130' HUP INT TERM
@@ -113,6 +127,9 @@ enable_recovery() {
     [[ $answer == [yY] || $answer == [yY][eE][sS] ]] || return 0
     systemctl --user show-environment >/dev/null ||
         fail 'Open a terminal in your Plasma session and try again.'
+    [[ -n $(journalctl -q -b -u kait2en-t2-touchid.service -o cat -n 1 \
+        --grep='recovery lockout protocol uid-v1') ]] ||
+        fail 'Your desktop user must be able to read the KaiT2en journal for this boot. Check journal access and the bridge version.'
     pkexec /usr/bin/t2-touchid-recovery-enable
     systemctl --user start t2-touchid-recovery-notify.service ||
         fail 'The driver is active, but the notification failed to start. Run systemctl --user start t2-touchid-recovery-notify.service to retry.'

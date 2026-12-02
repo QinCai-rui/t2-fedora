@@ -54,6 +54,9 @@ jobs:
                 changed["$package"]=1
               fi
             done < "$RUNNER_TEMP/changed-files"
+            if [[ $recovery == true ]]; then
+              changed[t2-touchid]=1
+            fi
             if [[ -n ${changed[t2fanrd]:-} ]]; then
               changed[rust-nonempty]=1
             fi

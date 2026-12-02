@@ -19,29 +19,43 @@ the driver, choose **Shut Down**. Warm restart is unverified.
    For example, use a drive already formatted as FAT32 or exFAT.
 2. Choose `prepare` and enter the mounted USB volume's full path. The command
    puts the exporter and the public certificate in `T2-Recovery`. Save the
-   certificate fingerprint separately. The private key stays on Fedora.
+   certificate fingerprint and exporter SHA-256 separately from the drive.
+   The private key stays on Fedora.
 3. Eject the drive and shut down. Start macOS and sign in to the account that
-   owns the fingerprint. Open Terminal and run the following command. Replace
+   owns the fingerprint. Open Terminal and run these commands. Replace
    `USB` with the volume name. Do not use `sudo` on macOS.
 
    ```sh
-   bash "/Volumes/USB/T2-Recovery/t2-touchid-keybag" export
+   transfer="/Volumes/USB/T2-Recovery"
+   exporter=$(mktemp "${TMPDIR:-/tmp}/t2-touchid-export.XXXXXXXX")
+   cp "$transfer/t2-touchid-keybag" "$exporter" && shasum -a 256 "$exporter"
    ```
 
-4. Compare the certificate fingerprint with the one you saved on Fedora. If
-   they match, confirm the export. If the exporter lists more than one keybag,
-   choose `user.kb` from the account that owns the fingerprint. The exporter
-   writes `t2-touchid-keybag.p7m` to the drive after encrypting it. Save the UID
-   and SHA-256 it prints separately from the drive.
-5. Eject the drive and shut down. Start Fedora, mount the drive, and choose
+4. Compare the SHA-256 with the exporter SHA-256 you saved on Fedora. If they
+   match, run the local copy. Otherwise, delete the copy and prepare the
+   drive again.
+
+   ```sh
+   bash "$exporter" export "$transfer"
+   rm -f "$exporter"
+   ```
+
+5. Compare the certificate fingerprint the exporter prints with the one you
+   saved on Fedora. If they match, confirm the export. If the exporter lists
+   more than one keybag, choose `user.kb` from the account that owns the
+   fingerprint. Save the UID and encrypted keybag SHA-256 it prints
+   separately from the drive.
+6. Eject the drive and shut down. Start Fedora, mount the drive, and choose
    `import`. Enter the full path to `t2-touchid-keybag.p7m` without quotes,
    followed by the saved UID and SHA-256 when prompted.
 
 If your macOS account can already write to the EFI volume, you can use it
 instead. On Fedora, have an administrator copy `/usr/bin/t2-touchid-keybag`
 and the public certificate from `pkexec /usr/bin/t2-touchid-keybag init` into
-the same folder on EFI. Use the mounted EFI path in steps 3 and 5. If macOS
-denies the EFI mount, use a USB drive.
+the same folder on EFI. Record the output of
+`sha256sum /usr/bin/t2-touchid-keybag` on Fedora. In steps 3 and 6, use the
+mounted EFI folder instead of the USB folder. If macOS denies the EFI mount,
+use a USB drive.
 
 ## Import an existing keybag
 
@@ -63,6 +77,11 @@ encrypted backup, also supply the folder containing the original `key.pem` and
 re-encrypts the keybag without writing a decrypted copy and checks that it
 belongs to the selected account.
 
+If the earlier RPM already imported a keybag, choose `import-existing`
+and press Enter at the file prompt. To migrate an older encrypted keybag,
+Fedora checks it against the UID and account UUID you enter. It keeps the
+private key in place and replaces the encrypted keybag only after validation.
+
 If a keybag is already configured and you need to replace it, have a Fedora
 administrator move `/var/lib/t2-touchid-recovery/keybag` to a private backup
 before importing again. Leave the `recipient` directory in place.
@@ -76,7 +95,8 @@ before importing again. Leave the `recipient` directory in place.
    module_blacklist=t2_sep_transport nohibernate sysctl.kernel.kexec_load_disabled=1 mem_sleep_default=deep
    ```
 
-2. Stop any earlier trial notifier. In your Plasma session, run
+2. Stop any earlier trial notifier. Use a Fedora account that can read the
+   KaiT2en system journal. In your Plasma session, run
    `t2-touchid-setup enable` and confirm. The command checks the kernel, the
    SEP's identity-mapped IOMMU group, the imported keybag, and the bridge's
    support for UID-tagged lockout events. It starts the notification after
