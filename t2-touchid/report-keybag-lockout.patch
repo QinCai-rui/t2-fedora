@@ -1,9 +1,6 @@
 --- a/t2-services/t2-touchid/daemon/main.rs
 +++ b/t2-services/t2-touchid/daemon/main.rs
-@@ -152,9 +152,20 @@ fn main() -> Result<()> {
-             (user_id, identities) = find_fingers(session.as_mut().unwrap(), user_id);
-         }
- 
+@@ -155,6 +155,17 @@ fn main() -> Result<()> {
          // One touch is enough: the finger is already enrolled in the SEP.
          // Sent once per opening; repeating it mid-enrolment resets its progress.
          if !stages_set {
