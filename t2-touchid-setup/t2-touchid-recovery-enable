@@ -25,7 +25,7 @@ module=t2_sep_transport_trial
 bridge=kait2en-t2-touchid.service
 runtime=/run/t2-touchid-recovery
 kernel=$(uname -r)
-file=/usr/lib/t2-touchid-recovery/modules/$kernel/$module.ko
+file=/usr/lib/modules/$kernel/extra/t2-touchid-setup/$module.ko
 [[ -f $file ]] || fail "Unlock Touch ID does not support the running kernel: $kernel. See the setup guide for the supported kernel."
 
 # A crash kernel skips the driver's shutdown callback. A reservation cannot

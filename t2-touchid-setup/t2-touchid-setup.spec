@@ -1,12 +1,12 @@
 %global commit ea46d8a0aef3e73b0e2f747aa18721dbcd265bce
 %{!?kernel_release:%global kernel_release 7.3.6-310.t2.6.1.fc45.x86_64}
 %global recovery_libexec %{_libexecdir}/t2-touchid-recovery
-%global module_dir %{_prefix}/lib/t2-touchid-recovery/modules/%{kernel_release}
+%global module_dir %{_prefix}/lib/modules/%{kernel_release}/extra/t2-touchid-setup
 %global debug_package %{nil}
 
 Name:           t2-touchid-setup
 Version:        0.1
-Release:        7%{?dist}
+Release:        8%{?dist}
 Summary:        Unlock Touch ID after a lockout on Apple T2 Macs
 License:        GPL-2.0-only
 URL:            https://github.com/jmurth1234/t2-touchid-linux
@@ -93,12 +93,13 @@ install -dm0700 %{buildroot}%{_localstatedir}/lib/t2-touchid-recovery
 %{_prefix}/lib/systemd/user/t2-touchid-recovery-notify.service
 %{_unitdir}/t2-touchid-unlock.service
 %{_datadir}/polkit-1/actions/org.t2linux.touchid-recovery.policy
-%dir %{_prefix}/lib/t2-touchid-recovery
-%dir %{_prefix}/lib/t2-touchid-recovery/modules
 %{module_dir}/
 %attr(0700,root,root) %dir %{_localstatedir}/lib/t2-touchid-recovery
 
 %changelog
+* Thu Dec 03 2026 T2 Fedora contributors - 0.1-8
+- Install the driver under the kernel module tree so SELinux permits loading it at boot.
+
 * Thu Dec 03 2026 T2 Fedora contributors - 0.1-7
 - Start Unlock Touch ID at boot after a one-time opt-in.
 
