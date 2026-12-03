@@ -30,7 +30,10 @@ jobs:
           for script in ./*.sh kernel/*.sh .github/scripts/*.sh t2-touchid-setup/t2-touchid-{setup,keybag}; do
             bash -n "$script"
           done
-          python -m py_compile .github/scripts/manage-copr.py
+
+      - uses: astral-sh/setup-uv@v10.4.0
+      - name: Check COPR submission decisions
+        run: uv run --no-project --with copr==2.10 python .github/scripts/test-manage-copr.py
 
       - name: Find changed packages
         id: packages

@@ -91,6 +91,18 @@ def build_reason(package, previous, revision, rebuild):
     return None if same_inputs else "package inputs changed"
 
 
+def has_nonempty_provider(repo_url):
+    # Query the same published metadata that the COPR builder will use.
+    runner = ["docker", "run", "--rm", os.environ["FEDORA_CI"]] if "FEDORA_CI" in os.environ else []
+    provides = subprocess.check_output([
+        *runner, "dnf5", "--quiet", "--refresh", f"--repofrompath=target,{repo_url}",
+        "--repo=target", "--setopt=target.skip_if_unavailable=False", "repoquery",
+        "--whatprovides=crate(nonempty)", "--provides",
+    ], text=True)
+    return any(re.fullmatch(r"crate\(nonempty\) = (?:0:)?0\.10\.\d+(?:-\S+)?", line.strip())
+               for line in provides.splitlines())
+
+
 def submit(client, args):
     owner, project = args.project.split("/", 1)
     if not re.fullmatch(r"[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+", args.project):
@@ -120,14 +132,14 @@ def submit(client, args):
     }
     latest = latest_builds(proxy, owner, project, args.chroot, repo, packages)
     nonempty = latest.get("rust-nonempty")
-    nonempty_id = nonempty[0].id if nonempty else None
-    nonempty_state = nonempty[0].state if nonempty else None
+    nonempty_build = nonempty[0] if nonempty else None
     builds = []
     try:
         reports = completed_reports() if not args.dry_run and any(
             build.state in FAILED for build, _ in latest.values()
         ) else set()
-        for package in sorted(packages):
+        # Submit unrelated packages before checking the fan dependency's metadata.
+        for package in sorted(packages, key=lambda name: (name == "t2fanrd", name)):
             previous = latest.get(package)
             if previous and not args.dry_run:
                 build, built_revision = previous
@@ -135,21 +147,26 @@ def submit(client, args):
                 if build.state not in FINISHED or needs_report:
                     builds.append({"id": build.id, "package": package, "revision": built_revision})
             reason = build_reason(package, previous, revision, args.rebuild)
+            if (package == "t2fanrd" and not reason and previous and previous[0].state in FINISHED
+                    and nonempty_build and nonempty_build.id > previous[0].id):
+                # A later scheduled pass also picks up a deferred manual rebuild.
+                reason = "new rust-nonempty build"
             if not reason:
                 continue
-            if package == "t2fanrd" and nonempty_state in FINISHED - {"succeeded"}:
-                print("t2fanrd: waiting for a successful rust-nonempty build", flush=True)
-                continue
+            if package == "t2fanrd":
+                if not nonempty_build or nonempty_build.state != "succeeded":
+                    print("t2fanrd: waiting for a successful rust-nonempty build", flush=True)
+                    continue
+                if not has_nonempty_provider(info.chroot_repos[args.chroot]):
+                    print(f"t2fanrd: waiting for crate(nonempty) 0.10 in {args.chroot}", flush=True)
+                    continue
             print(f"{package}: {reason}", flush=True)
             if package == "rust-nonempty":
-                nonempty_state = "pending"
+                # This pass will start a new prerequisite, including in the dry-run plan.
+                nonempty_build = None
             if args.dry_run:
                 continue
             options = {"chroots": [args.chroot]}
-            # The sorted order submits rust-nonempty first. Its 0.10 RPM is a
-            # generated build dependency of t2fanrd on Fedora 45.
-            if package == "t2fanrd" and nonempty_id is not None and nonempty_state not in FINISHED:
-                options["after_build_id"] = nonempty_id
             if package == "kernel":
                 script = Path("kernel/copr-custom-build-script.sh").read_text()
                 shebang, _, body = script.partition("\n")
@@ -170,8 +187,6 @@ def submit(client, args):
                 build = proxy.create_from_scm(
                     owner, project, repo, committish=revision, subdirectory=package, buildopts=options,
                 )
-            if package == "rust-nonempty":
-                nonempty_id = build.id
             builds.append({"id": build.id, "package": package, "revision": revision})
             print(f"{package}: {COPR}/coprs/build/{build.id}/", flush=True)
     finally:
