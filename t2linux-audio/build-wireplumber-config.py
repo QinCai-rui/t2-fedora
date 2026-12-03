@@ -9,14 +9,25 @@ profiles_dir = build_dir / "profiles"
 filter_rules = []
 alsa_rules = []
 for model in json.loads((build_dir / "models.json").read_text()).values():
+    speaker = {
+        "alsa.id": f"t2-{model}",
+        "api.alsa.pcm.stream": "playback",
+        "device.profile.name": "HiFi: Speaker: sink",
+    }
     alsa_rules.append({
-        "matches": [{
-            "alsa.id": f"t2-{model}",
-            "api.alsa.pcm.stream": "playback",
-            "device.profile.name": "HiFi: Speaker: sink",
-        }],
+        "matches": [speaker],
         "actions": {"update-props": {
             "node.name": f"alsa_output.t2-{model}.RawSpeakers",
+        }},
+    })
+    # The SplitPCM hardware node uses the speaker PCM but has no profile name.
+    # Keep its generated name so WirePlumber can link the speaker loopback.
+    alsa_rules.append({
+        "matches": [speaker, {
+            "api.alsa.pcm.stream": "playback",
+            "api.alsa.path": f"hw:t2-{model},0",
+        }],
+        "actions": {"update-props": {
             "audio.allowed-rates": [96000, 88200, 48000, 44100],
         }},
     })
