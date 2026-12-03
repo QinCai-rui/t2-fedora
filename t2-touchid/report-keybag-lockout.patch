@@ -44,18 +44,24 @@
      log(&format!(
          "watching {} for uid {} with flags {:#x}",
          config.socket,
-@@ -93,7 +118,9 @@ fn main() -> Result<()> {
+@@ -93,7 +118,15 @@ fn main() -> Result<()> {
              match Session::open(None, None) {
                  Ok(mut opened) => {
                      log("BiometricKit session open");
 -                    (user_id, identities) = find_fingers(&mut opened, user_id);
++                    if let Some(uid) = recovery_uid {
++                        match opened.sks_lock_state(uid) {
++                            Ok(state) => log(&format!("BiometricKit lock state uid={uid} state={state:#010x}")),
++                            Err(error) => log(&format!("could not read BiometricKit lock state: {error:#}")),
++                        }
++                    }
 +                    reported_lockout = false;
 +                    (user_id, identities) =
 +                        find_fingers(&mut opened, user_id, recovery_uid.is_none());
                      session = Some(opened);
                  }
                  Err(error) => {
-@@ -136,6 +163,7 @@ fn main() -> Result<()> {
+@@ -136,6 +169,7 @@ fn main() -> Result<()> {
          // the duration of one authentication attempt.
          if !fprint::device_is_open(&config.socket) {
              stages_set = false;
@@ -63,7 +69,7 @@
              prompt.set(State::Idle);
              sleep(IDLE_POLL);
              continue;
-@@ -149,16 +177,32 @@ fn main() -> Result<()> {
+@@ -149,16 +183,32 @@ fn main() -> Result<()> {
          // empty result is retried on every prompt instead of being cached
          // for the life of the session.
          if identities.is_empty() {
@@ -103,7 +109,7 @@
              log(&format!("attempt failed: {error:#}"));
              prompt.set(State::Failed);
              fprint::report_failure(&config.socket);
-@@ -168,9 +212,24 @@ fn main() -> Result<()> {
+@@ -168,9 +218,24 @@ fn main() -> Result<()> {
      }
  }
  
@@ -129,7 +135,7 @@
      let read = |session: &mut Session, uid: u32| -> Vec<Identity> {
          match session.read_identities(uid) {
              Ok(found) => found.to_vec(),
-@@ -182,7 +241,7 @@ fn find_fingers(session: &mut Session, configured: u32) -> (u32, Vec<Identity>)
+@@ -182,7 +247,7 @@ fn find_fingers(session: &mut Session, configured: u32) -> (u32, Vec<Identity>)
      };
      if configured != 0 {
          let found = read(session, configured);

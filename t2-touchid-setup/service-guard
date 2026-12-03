@@ -3,22 +3,28 @@ recovery_guard=$'[Service]\nExecCondition=+/usr/bin/flock -n -E 1 /run/t2-keybag
 restart_units=()
 guard_files=()
 
-wait_touchid_protocol() {
-    local bridge=kait2en-t2-touchid.service invocation
+wait_touchid_log() {
+    local pattern=$1 bridge=kait2en-t2-touchid.service invocation message
     local deadline=$((SECONDS + 30))
     while (( SECONDS < deadline )); do
         if systemctl is-active --quiet "$bridge" &&
             invocation=$(systemctl show "$bridge" --property=InvocationID --value) &&
-            [[ -n $invocation && -n $(journalctl -q -b -u "$bridge" -o cat -n 1 \
-                "_SYSTEMD_INVOCATION_ID=$invocation" \
-                --grep='^t2-touchid: Touch ID recovery lockout protocol uid-v1$') ]] &&
+            [[ -n $invocation ]] &&
+            message=$(journalctl -q -b -u "$bridge" -o cat -n 1 \
+                "_SYSTEMD_INVOCATION_ID=$invocation" --grep="$pattern") &&
+            [[ -n $message ]] &&
             [[ $(systemctl show "$bridge" --property=InvocationID --value) == "$invocation" ]] &&
             systemctl is-active --quiet "$bridge"; then
+            printf '%s\n' "$message"
             return 0
         fi
         sleep 1
     done
     return 1
+}
+
+wait_touchid_protocol() {
+    wait_touchid_log '^t2-touchid: Touch ID recovery lockout protocol uid-v1$' >/dev/null
 }
 
 clear_touchid_guards() {
@@ -54,7 +60,7 @@ pause_touchid() {
     # D-Bus can start fprintd again after a stop. The runtime condition keeps
     # both services out of the SEP until the lock is released.
     systemctl daemon-reload
-    systemctl stop "${recovery_units[@]}"
+    systemctl --job-mode=replace-irreversibly stop "${recovery_units[@]}"
 }
 
 resume_touchid() {

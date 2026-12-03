@@ -58,8 +58,6 @@ if state.lock_state & ~known:
 if sys.argv[4] == "before":
     if state.lock_state & 0x82:
         sys.exit("AppleKeyStore reports password lockout or corruption. No password was sent.")
-    if not state.lock_state & 0x55:
-        sys.exit(3)
 elif state.lock_state & blocked:
     sys.exit("AppleKeyStore still reports a locked keybag.")
 PY
@@ -78,7 +76,7 @@ ask_password() {
 }
 
 try_unlock() {
-    local normal= result alias_present=true normal_locked=false special_locked=false
+    local normal= result alias_present=true
     if "$tool" copy-keybag-uuid 1 "$special" "$work/alias" >/dev/null; then
         cmp -s -- "$work/expected" "$work/alias" || fail 'The live keybag does not match the imported keybag.'
     else
@@ -119,26 +117,10 @@ try_unlock() {
     "$tool" copy-keybag-uuid 1 "$special" "$work/bound" >/dev/null
     cmp -s -- "$work/expected" "$work/bound" || fail 'The live keybag does not match the loaded keybag.'
 
-    if report_state before "$normal"; then
-        normal_locked=true
-    else
-        [[ $? == 3 ]] || fail 'Could not verify the normal keybag state. No password was sent.'
-    fi
-    if report_state before "$special"; then
-        special_locked=true
-    else
-        [[ $? == 3 ]] || fail 'Could not verify the account keybag state. No password was sent.'
-    fi
-    if "$normal_locked" && "$special_locked"; then
-        printf '%s\n' "$password" | "$tool" unlock-keybags-stdin 1 "$normal" "$special"
-    elif "$normal_locked"; then
-        printf '%s\n' "$password" | "$tool" unlock-keybag-stdin 1 "$normal"
-    elif "$special_locked"; then
-        printf '%s\n' "$password" | "$tool" unlock-keybag-stdin 1 "$special"
-    else
-        printf 'Touch ID is already unlocked. No password was sent.\n'
-        return 0
-    fi
+    report_state before "$normal" || fail 'Could not verify the normal keybag state. No password was sent.'
+    report_state before "$special" || fail 'Could not verify the account keybag state. No password was sent.'
+    # BiometricKit can report lockout even when both AppleKeyStore handles are open.
+    printf '%s\n' "$password" | "$tool" unlock-keybags-stdin 1 "$normal" "$special"
     unset password
     "$tool" copy-keybag-uuid 1 "$special" "$work/after" >/dev/null
     cmp -s -- "$work/expected" "$work/after" || fail 'The live keybag changed during unlock.'
@@ -194,3 +176,15 @@ decrypt_keybag | "$tools/keybag-uuid" "$macos_uid" --account-out "$work/account"
 pause_touchid
 "$tool" capabilities
 try_unlock
+
+resume_touchid || fail 'AppleKeyStore accepted the password, but the Touch ID services could not be restarted.'
+guard_files=()
+restart_units=()
+lockout_pattern="^t2-touchid: BiometricKit lock state uid=$macos_uid state=0x[0-9a-f]{8}$"
+bridge_state=$(wait_touchid_log "$lockout_pattern") ||
+    fail 'AppleKeyStore accepted the password, but Fedora could not verify that the sensor is unlocked.'
+bridge_state=${bridge_state##*=0x}
+(( (16#$bridge_state & ~0x06ff) == 0 )) ||
+    fail 'The sensor reported an unknown lock state.'
+(( (16#$bridge_state & 0x00d7) == 0 )) ||
+    fail 'AppleKeyStore accepted the password, but the sensor still reports a lockout.'

@@ -3,7 +3,7 @@ set -euo pipefail
 ulimit -c 0
 
 unlock_keybag() {
-    local password
+    local password result
     # Plasma may publish its display environment after starting this listener.
     if ! password=$(systemd-run --user --quiet --pipe --wait --collect \
         --property=PartOf=graphical-session.target --property=LimitCORE=0 \
@@ -12,12 +12,14 @@ unlock_keybag() {
         return
     fi
     [[ -n $password ]] || return 0
-    if printf '%s\n' "$password" | /usr/bin/pkexec --disable-internal-agent \
-        /usr/libexec/t2-touchid-recovery/unlock --gui-stdin "$1"; then
+    if result=$(printf '%s\n' "$password" | /usr/bin/pkexec --disable-internal-agent \
+        /usr/libexec/t2-touchid-recovery/unlock --gui-stdin "$1" 2>&1); then
         unset password
+        printf '%s\n' "$result"
         notify-send --app-name='Touch ID' 'Touch ID unlocked'
     else
         unset password
+        printf '%s\n' "$result" >&2
         notify-send --app-name='Touch ID' 'Could not unlock Touch ID' \
             'See the error in Terminal: journalctl --user -u t2-touchid-recovery-notify.service -b'
     fi
