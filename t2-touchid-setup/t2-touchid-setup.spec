@@ -6,7 +6,7 @@
 
 Name:           t2-touchid-setup
 Version:        0.1
-Release:        8%{?dist}
+Release:        9%{?dist}
 Summary:        Unlock Touch ID after a lockout on Apple T2 Macs
 License:        GPL-2.0-only
 URL:            https://github.com/jmurth1234/t2-touchid-linux
@@ -97,6 +97,10 @@ install -dm0700 %{buildroot}%{_localstatedir}/lib/t2-touchid-recovery
 %attr(0700,root,root) %dir %{_localstatedir}/lib/t2-touchid-recovery
 
 %changelog
+* Thu Dec 03 2026 T2 Fedora contributors - 0.1-9
+- Open the password dialog with Plasma's current display settings.
+- Close the lockout notification with the correct D-Bus interface.
+
 * Thu Dec 03 2026 T2 Fedora contributors - 0.1-8
 - Install the driver under the kernel module tree so SELinux permits loading it at boot.
 

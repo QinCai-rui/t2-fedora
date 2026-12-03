@@ -4,8 +4,11 @@ ulimit -c 0
 
 unlock_keybag() {
     local password
-    if ! password=$(kdialog --title 'Unlock Touch ID' \
-        --password 'Enter your macOS login password to unlock Touch ID. Fedora may ask for its own password separately.'); then
+    # Plasma may publish its display environment after starting this listener.
+    if ! password=$(systemd-run --user --quiet --pipe --wait --collect \
+        --property=PartOf=graphical-session.target --property=LimitCORE=0 \
+        /usr/bin/kdialog --title 'Unlock Touch ID' \
+        --password 'Enter your macOS login password to unlock Touch ID. Fedora may ask for its own password separately.' </dev/null); then
         return
     fi
     [[ -n $password ]] || return 0
@@ -40,7 +43,7 @@ while IFS=' ' read -r timestamp source event; do
         notification_id=${reply%%$'\n'*}
         if [[ $notification_id =~ ^[0-9]+$ ]]; then
             busctl --user call org.freedesktop.Notifications /org/freedesktop/Notifications \
-                CloseNotification u "$notification_id" >/dev/null || true
+                org.freedesktop.Notifications CloseNotification u "$notification_id" >/dev/null || true
         fi
         unlock_keybag "$macos_uid"
         # The Fedora authorization prompt can generate another lockout event.
