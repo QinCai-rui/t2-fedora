@@ -17,7 +17,7 @@ permissions:
 
 env:
   COPR_CHROOT: fedora-45-x86_64
-  FEDORA_CI: ghcr.io/t2linux/fedora-ci@sha256:f7ccae47d68ec9f8b225828f46277395adb563dffccc293ddc3b6a23eb6b5492
+  FEDORA_CI: ghcr.io/t2linux/fedora-ci:45
 
 jobs:
   submit:
