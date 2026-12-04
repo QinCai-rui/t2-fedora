@@ -61,7 +61,9 @@ if [[ -f $runtime/active-uid && $(<"$runtime/active-uid") == "$macos_uid" &&
     printf 'Unlock Touch ID is already active.\n'
     exit 0
 fi
-[[ ! -d /sys/module/$module && ! -e /dev/t2-aks ]] ||
+# An unbound driver can still have memory registered with the Secure Enclave.
+[[ ! -d /sys/module/t2_sep_transport && ! -d /sys/module/t2_sep_transport_trial &&
+   ! -d /sys/module/$module && ! -e /dev/t2-aks ]] ||
     fail 'A Touch ID driver is already loaded. Restart Fedora before trying again.'
 
 sep_devices=()

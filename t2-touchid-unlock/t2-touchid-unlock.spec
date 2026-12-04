@@ -4,7 +4,7 @@
 
 Name:           t2-touchid-unlock
 Version:        0.1
-Release:        14%{?dist}
+Release:        15%{?dist}
 Summary:        Unlock Touch ID after a lockout on Apple T2 Macs
 License:        GPL-2.0-only
 URL:            https://github.com/jmurth1234/t2-touchid-linux
@@ -95,6 +95,9 @@ install -dm0700 %{buildroot}%{_localstatedir}/lib/t2-touchid-recovery
 %attr(0700,root,root) %dir %{_localstatedir}/lib/t2-touchid-recovery
 
 %changelog
+* Fri Dec 04 2026 Raymont Qin <git@qincai.xyz> - 0.1-15
+- Refuse to activate recovery if an earlier Secure Enclave driver is still loaded.
+
 * Fri Dec 04 2026 Raymont Qin <git@qincai.xyz> - 0.1-14
 - Use the t2_touchid_recovery driver bundled with the current T2 kernel.
 
