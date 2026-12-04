@@ -167,6 +167,8 @@ def update_touchid_instructions(client, owner, project, info, repo):
     instructions = instructions.replace("{guide}", repo.removesuffix(".git") + f"/tree/main/{TOUCHID_PACKAGE}")
     prefix, _, section = previous.partition(start)
     _, _, suffix = section.partition(end)
+    # The original Copr instructions had an unmarked copy of this section.
+    prefix = re.sub(r"^## Unlock Touch ID\n.*?(?=^#{1,2} |\Z)", "", prefix, flags=re.M | re.S)
     updated = f"{prefix.rstrip()}\n\n{start}\n\n## Unlock Touch ID\n\n{instructions}\n\n{end}{suffix}".strip()
     if updated != previous.strip():
         client.project_proxy.edit(owner, project, instructions=updated)

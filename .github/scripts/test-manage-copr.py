@@ -124,11 +124,20 @@ class TouchIDBuildTest(unittest.TestCase):
 
     def test_project_instructions_preserve_other_sections(self):
         client = Mock()
-        info = SimpleNamespace(instructions="Fedora setup.\r\n")
+        info = SimpleNamespace(instructions=(
+            "Fedora setup.\r\n\r\n## Unlock Touch ID\r\n\r\nOld instructions.\r\n"
+            "\r\n## Firmware\r\n\r\nWi-Fi setup.\r\n"
+            "\r\n<!-- unlock-touch-id -->\r\n\r\n## Unlock Touch ID\r\n\r\n"
+            "Previous instructions.\r\n\r\n<!-- /unlock-touch-id -->\r\n"
+        ))
         args = (client, "owner", "project", info, "https://example.test/repo.git")
         copr.update_touchid_instructions(*args)
         updated = client.project_proxy.edit.call_args.kwargs["instructions"]
         self.assertTrue(updated.startswith("Fedora setup."))
+        self.assertIn("## Firmware\n\nWi-Fi setup.", updated)
+        self.assertEqual(updated.count("## Unlock Touch ID\n"), 1)
+        self.assertNotIn("Old instructions.", updated)
+        self.assertNotIn("Previous instructions.", updated)
         self.assertIn("dnf install t2-touchid t2-touchid-unlock", updated)
         self.assertIn("https://example.test/repo/tree/main/t2-touchid-unlock", updated)
         self.assertIn("t2-touchid-kmod-$(uname -r)", updated)
