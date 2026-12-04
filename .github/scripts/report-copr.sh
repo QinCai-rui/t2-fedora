@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-[[ $BUILD_ID =~ ^[0-9]+$ && $REVISION =~ ^[0-9a-f]{40}$ && $PACKAGE =~ ^[a-z0-9.-]+$ ]]
-[[ $PACKAGE == kernel || -f "$PACKAGE/$PACKAGE.spec" ]]
+[[ $BUILD_ID =~ ^[0-9]+$ && $REVISION =~ ^[0-9a-f]{40}$ && $PACKAGE =~ ^[a-z0-9._-]+$ ]]
+source_package=$PACKAGE
+if [[ $PACKAGE == t2-touchid-kmod-* ]]; then source_package=t2-touchid-kmod; fi
+[[ $PACKAGE == kernel || -f "$source_package/$source_package.spec" ]]
 
 out=$RUNNER_TEMP/triage
 body=$RUNNER_TEMP/copr-issue.md
@@ -42,7 +44,7 @@ if [[ -z ${TRIAGE_GITHUB_TOKEN:-} ]]; then
   echo '::warning::Automated pull request creation is unavailable.'
   exit 0
 fi
-if ! git diff --quiet "$REVISION" HEAD -- "$PACKAGE/"; then
+if ! git diff --quiet "$REVISION" HEAD -- "$source_package/"; then
   echo "$PACKAGE has changed since this build; leaving the diagnosis on the issue."
   exit 0
 fi
@@ -74,7 +76,7 @@ git -C "$workspace" apply --index "$fix"
 git -C "$workspace" diff --cached --name-only --no-renames -z > "$RUNNER_TEMP/copr-changed-paths"
 while IFS= read -r -d '' path; do
   if [[ $workspace == . ]]; then
-    [[ $path == "$PACKAGE/"* && $path =~ ^[A-Za-z0-9._/-]+$ ]]
+    [[ $path == "$source_package/"* && $path =~ ^[A-Za-z0-9._/-]+$ ]]
   elif [[ ! $path =~ ^[A-Za-z0-9._-]+\.patch$ && $path != extra_config ]]; then
     echo 'OpenCode proposed a change outside the package.'
     exit 1

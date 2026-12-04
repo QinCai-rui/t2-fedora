@@ -89,5 +89,55 @@ class PublishedProviderTest(unittest.TestCase):
         self.assertIn("--repo=target", command)
 
 
+class TouchIDBuildTest(unittest.TestCase):
+    @patch.object(copr, "repoquery")
+    def test_only_targets_published_t2_headers(self, repoquery):
+        current = "7.3.6-310.t2.16.1.fc45.x86_64"
+        next_release = "7.3.7-311.t2.17.1.fc45.x86_64"
+        repoquery.return_value = "\n".join([
+            "kernel-devel 7.3.6-300.fc45.x86_64",
+            f"kernel-devel {current}",
+            f"kernel-devel {next_release}",
+            f"t2-touchid-kmod-{current} 0.1-20.1.fc45.x86_64",
+        ])
+        targets, available = copr.published_kmods(REPO_URL)
+        self.assertEqual(targets, {copr.KMOD_PREFIX + current, copr.KMOD_PREFIX + next_release})
+        self.assertEqual(available, {copr.KMOD_PREFIX + current})
+
+    def test_tracks_the_exact_kernel_while_source_build_is_pending(self):
+        kernel = "7.3.6-310.t2.16.1.fc45.x86_64"
+        proxy = Mock()
+        copr.submit_kmod(proxy, "owner", "project", CHROOT, "https://example.test/repo.git",
+                         REVISION, kernel, "20.1")
+        script = proxy.create_from_custom.call_args.args[2]
+        self.assertIn(f"KERNEL_RELEASE={kernel}", script)
+        self.assertIn("bash t2-touchid-kmod/prepare-sources.sh", script)
+        self.assertEqual(proxy.create_from_custom.call_args.kwargs["script_resultdir"], "result")
+        build, _ = previous(25, "pending")
+        build.source_package = {"name": None}
+        build.chroots = [CHROOT]
+        build.project_dirname = "project"
+        proxy.get_list.return_value = [build]
+        proxy.get_source_build_config.return_value = SimpleNamespace(
+            source_type="custom", source_dict={"script": script},
+        )
+        package = copr.KMOD_PREFIX + kernel
+        history = copr.latest_builds(proxy, "owner", "project", CHROOT, "unused", {package})
+        self.assertIsNone(copr.build_reason(package, history[package], REVISION, False))
+
+    def test_project_instructions_preserve_other_sections(self):
+        client = Mock()
+        info = SimpleNamespace(instructions="Fedora setup.\r\n")
+        args = (client, "owner", "project", info, "https://example.test/repo.git")
+        copr.update_touchid_instructions(*args)
+        updated = client.project_proxy.edit.call_args.kwargs["instructions"]
+        self.assertTrue(updated.startswith("Fedora setup."))
+        self.assertIn("t2-touchid-kmod-$(uname -r)", updated)
+        info.instructions = updated + "\n\nMore instructions."
+        client.project_proxy.edit.reset_mock()
+        copr.update_touchid_instructions(*args)
+        client.project_proxy.edit.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

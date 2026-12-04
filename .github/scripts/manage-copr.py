@@ -16,6 +16,14 @@ COMMIT = re.compile(r"[0-9a-f]{40}")
 FINISHED = {"succeeded", "failed", "skipped", "canceled"}
 FAILED = {"failed", "skipped"}
 KERNEL_MARKER = "# t2-fedora kernel "
+KMOD_MARKER = "# t2-fedora Touch ID module "
+KMOD_PREFIX = "t2-touchid-kmod-"
+T2_KERNEL_RELEASE = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+-[0-9]+\.t2(?:\.[0-9]+\.[0-9]+)?\.fc[0-9]+\.x86_64")
+# Keep the old setup kernel working on upgrade, and cover its current replacement.
+TOUCHID_MIGRATION_KMODS = {
+    KMOD_PREFIX + "7.3.6-310.t2.6.1.fc45.x86_64",
+    KMOD_PREFIX + "7.3.6-310.t2.16.1.fc45.x86_64",
+}
 
 
 def git(*args):
@@ -57,9 +65,14 @@ def latest_builds(proxy, owner, project, chroot, repo, packages):
             config = proxy.get_source_build_config(build.id)
             source = config.source_dict
             if config.source_type == "custom":
-                package = "kernel"
-                match = re.search(rf"^{KERNEL_MARKER}([0-9a-f]{{40}})$", source["script"], re.M)
-                revision = match[1] if match else ""
+                script = source["script"]
+                module = re.search(rf"^{KMOD_MARKER}(\S+) ([0-9a-f]{{40}})$", script, re.M)
+                if module:
+                    package, revision = KMOD_PREFIX + module[1], module[2]
+                else:
+                    package = "kernel"
+                    match = re.search(rf"^{KERNEL_MARKER}([0-9a-f]{{40}})$", script, re.M)
+                    revision = match[1] if match else ""
             elif config.source_type == "scm" and source["clone_url"] == repo:
                 package = source["subdirectory"]
                 revision = source["committish"]
@@ -84,23 +97,79 @@ def build_reason(package, previous, revision, rebuild):
         return None
     if build.state in {"failed", "canceled", "skipped"}:
         return f"new commit after {build.state} build {build.id}"
+    paths = [package]
+    if package.startswith(KMOD_PREFIX):
+        paths = ["t2-touchid-kmod", "t2-touchid-setup/active-trial.patch"]
     same_inputs = subprocess.run(
-        ["git", "diff", "--quiet", built_revision, revision, "--", package],
+        ["git", "diff", "--quiet", built_revision, revision, "--", *paths],
         check=False,
     ).returncode == 0
     return None if same_inputs else "package inputs changed"
 
 
-def has_nonempty_provider(repo_url):
-    # Query the same published metadata that the COPR builder will use.
+def repoquery(repo_url, *args):
+    # Use the same published metadata that the COPR builder will use.
     runner = ["docker", "run", "--rm", os.environ["FEDORA_CI"]] if "FEDORA_CI" in os.environ else []
-    provides = subprocess.check_output([
+    return subprocess.check_output([
         *runner, "dnf5", "--quiet", "--refresh", f"--repofrompath=target,{repo_url}",
         "--repo=target", "--setopt=target.skip_if_unavailable=False", "repoquery",
-        "--whatprovides=crate(nonempty)", "--provides",
+        *args,
     ], text=True)
+
+
+def has_nonempty_provider(repo_url):
+    provides = repoquery(repo_url, "--whatprovides=crate(nonempty)", "--provides")
     return any(re.fullmatch(r"crate\(nonempty\) = (?:0:)?0\.10\.\d+(?:-\S+)?", line.strip())
                for line in provides.splitlines())
+
+
+def published_kmods(repo_url):
+    entries = repoquery(repo_url, "--available", "--arch=x86_64",
+                        "--queryformat=%{name} %{version}-%{release}.%{arch}\\n",
+                        "kernel-devel", f"{KMOD_PREFIX}*")
+    targets = set()
+    available = set()
+    for entry in entries.splitlines():
+        name, _, release = entry.partition(" ")
+        if name == "kernel-devel" and T2_KERNEL_RELEASE.fullmatch(release):
+            targets.add(KMOD_PREFIX + release)
+        elif name.startswith(KMOD_PREFIX):
+            available.add(name)
+    return targets, available
+
+
+def submit_kmod(proxy, owner, project, chroot, repo, revision, kernel_release, build_revision):
+    script = f"""#!/usr/bin/bash
+{KMOD_MARKER}{kernel_release} {revision}
+set -euo pipefail
+git init -q t2-fedora
+git -C t2-fedora remote add origin {shlex.quote(repo)}
+git -C t2-fedora fetch --depth=1 origin {revision}
+git -C t2-fedora checkout --detach FETCH_HEAD
+cd t2-fedora
+export KERNEL_RELEASE={shlex.quote(kernel_release)}
+export T2_BUILD_REVISION={shlex.quote(build_revision)}
+bash t2-touchid-kmod/prepare-sources.sh
+"""
+    return proxy.create_from_custom(
+        owner, project, script, script_chroot=chroot,
+        script_builddeps="git rpmdevtools", script_resultdir="result",
+        buildopts={"chroots": [chroot]},
+    )
+
+
+def update_touchid_instructions(client, owner, project, info, repo):
+    start = "<!-- unlock-touch-id -->"
+    end = "<!-- /unlock-touch-id -->"
+    previous = (info.instructions or "").replace("\r\n", "\n")
+    instructions = Path(".github/copr-touchid.md").read_text().strip()
+    instructions = instructions.replace("{project}", f"{owner}/{project}")
+    instructions = instructions.replace("{guide}", repo.removesuffix(".git") + "/tree/main/t2-touchid-setup")
+    prefix, _, section = previous.partition(start)
+    _, _, suffix = section.partition(end)
+    updated = f"{prefix.rstrip()}\n\n{start}\n\n## Unlock Touch ID\n\n{instructions}\n\n{end}{suffix}".strip()
+    if updated != previous.strip():
+        client.project_proxy.edit(owner, project, instructions=updated)
 
 
 def submit(client, args):
@@ -128,8 +197,16 @@ def submit(client, args):
     repo = os.environ["GITHUB_SERVER_URL"] + "/" + os.environ["GITHUB_REPOSITORY"] + ".git"
     packages = {"kernel"} | {
         spec.parent.name for spec in Path(".").glob("*/*.spec")
-        if spec.stem == spec.parent.name
+        if spec.stem == spec.parent.name and spec.stem != "t2-touchid-kmod"
     }
+    kmods, available_kmods = set(), set()
+    if "t2-touchid-setup" in packages:
+        try:
+            kmods, available_kmods = published_kmods(info.chroot_repos[args.chroot])
+        except subprocess.CalledProcessError:
+            # A new project has no package metadata until its first build publishes.
+            print("Touch ID: Copr package metadata unavailable; will check again on the next run", flush=True)
+        packages.update(kmods)
     latest = latest_builds(proxy, owner, project, args.chroot, repo, packages)
     nonempty = latest.get("rust-nonempty")
     nonempty_build = nonempty[0] if nonempty else None
@@ -153,6 +230,11 @@ def submit(client, args):
                 reason = "new rust-nonempty build"
             if not reason:
                 continue
+            if package == "t2-touchid-setup" and (
+                not available_kmods or (kmods & TOUCHID_MIGRATION_KMODS) - available_kmods
+            ):
+                print("t2-touchid-setup: waiting for the matching drivers to appear in Copr", flush=True)
+                continue
             if package == "t2fanrd":
                 if not nonempty_build or nonempty_build.state != "succeeded":
                     print("t2fanrd: waiting for a successful rust-nonempty build", flush=True)
@@ -167,10 +249,10 @@ def submit(client, args):
             if args.dry_run:
                 continue
             options = {"chroots": [args.chroot]}
+            build_revision = f"{os.environ['GITHUB_RUN_NUMBER']}.{os.environ['GITHUB_RUN_ATTEMPT']}"
             if package == "kernel":
                 script = Path("kernel/copr-custom-build-script.sh").read_text()
                 shebang, _, body = script.partition("\n")
-                build_revision = f"{os.environ['GITHUB_RUN_NUMBER']}.{os.environ['GITHUB_RUN_ATTEMPT']}"
                 script = (
                     f"{shebang}\n{KERNEL_MARKER}{revision}\n"
                     f"export SOURCE_REPO={shlex.quote(repo)}\n"
@@ -183,6 +265,11 @@ def submit(client, args):
                     script_builddeps="git koji rpmdevtools", script_resultdir="t2-fedora/kernel",
                     buildopts=options,
                 )
+            elif package.startswith(KMOD_PREFIX):
+                build = submit_kmod(
+                    proxy, owner, project, args.chroot, repo, revision,
+                    package.removeprefix(KMOD_PREFIX), build_revision,
+                )
             else:
                 build = proxy.create_from_scm(
                     owner, project, repo, committish=revision, subdirectory=package, buildopts=options,
@@ -191,6 +278,8 @@ def submit(client, args):
             print(f"{package}: {COPR}/coprs/build/{build.id}/", flush=True)
     finally:
         output("builds", builds)
+    if "t2-touchid-setup" in packages and not args.dry_run:
+        update_touchid_instructions(client, owner, project, info, repo)
 
 
 def watch(client, builds):

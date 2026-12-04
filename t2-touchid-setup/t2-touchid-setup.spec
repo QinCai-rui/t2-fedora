@@ -1,12 +1,10 @@
 %global commit ea46d8a0aef3e73b0e2f747aa18721dbcd265bce
-%{!?kernel_release:%global kernel_release 7.3.6-310.t2.6.1.fc45.x86_64}
 %global recovery_libexec %{_libexecdir}/t2-touchid-recovery
-%global module_dir %{_prefix}/lib/modules/%{kernel_release}/extra/t2-touchid-setup
 %global debug_package %{nil}
 
 Name:           t2-touchid-setup
 Version:        0.1
-Release:        10%{?dist}
+Release:        11%{?dist}
 Summary:        Unlock Touch ID after a lockout on Apple T2 Macs
 License:        GPL-2.0-only
 URL:            https://github.com/jmurth1234/t2-touchid-linux
@@ -26,11 +24,8 @@ Patch0:         active-trial.patch
 ExclusiveArch:  x86_64
 
 BuildRequires:  gcc
-BuildRequires:  make
-BuildRequires:  elfutils-libelf-devel
-BuildRequires:  kernel-devel-uname-r = %{kernel_release}
 BuildRequires:  systemd-rpm-macros
-Requires:       kernel-uname-r = %{kernel_release}
+Requires:       t2-touchid-kmod
 Requires:       coreutils
 Requires:       diffutils
 Requires:       fprintd
@@ -56,7 +51,6 @@ Use with the t2-touchid package from the same repository.
 cp -p %{SOURCE8} README.fedora.md
 
 %build
-%make_build -C src module KDIR=%{_prefix}/src/kernels/%{kernel_release}
 %{__cc} %{build_cflags} -Wall -Wextra -Werror %{build_ldflags} -o src/t2-aks-tool src/t2-aks-tool.c
 
 %install
@@ -72,7 +66,6 @@ install -Dm0644 %{SOURCE7} %{buildroot}%{_datadir}/polkit-1/actions/org.t2linux.
 install -Dm0644 %{SOURCE9} %{buildroot}%{recovery_libexec}/service-guard
 install -Dm0755 src/t2-aks-tool %{buildroot}%{recovery_libexec}/t2-aks-tool
 install -Dm0644 src/t2_aks_state.py %{buildroot}%{recovery_libexec}/t2_aks_state.py
-install -Dm0644 src/t2_sep_transport_trial.ko %{buildroot}%{module_dir}/t2_sep_transport_trial.ko
 install -dm0700 %{buildroot}%{_localstatedir}/lib/t2-touchid-recovery
 
 %preun
@@ -93,10 +86,12 @@ install -dm0700 %{buildroot}%{_localstatedir}/lib/t2-touchid-recovery
 %{_prefix}/lib/systemd/user/t2-touchid-recovery-notify.service
 %{_unitdir}/t2-touchid-unlock.service
 %{_datadir}/polkit-1/actions/org.t2linux.touchid-recovery.policy
-%{module_dir}/
 %attr(0700,root,root) %dir %{_localstatedir}/lib/t2-touchid-recovery
 
 %changelog
+* Fri Dec 04 2026 T2 Fedora contributors - 0.1-11
+- Move the recovery driver into packages built separately for each T2 kernel.
+
 * Thu Dec 03 2026 T2 Fedora contributors - 0.1-10
 - Authenticate both verified keybag handles and confirm the sensor's lockout cleared.
 - Keep fingerprint service activation from interrupting recovery.

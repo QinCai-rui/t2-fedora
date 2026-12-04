@@ -5,11 +5,23 @@ fingerprint sensor after a lockout on Fedora. It needs a file from your
 macOS account called a keybag. You can export it to a USB drive or reuse
 a keybag you already saved.
 
-You need Fedora with kernel `7.3.6-310.t2.6.1.fc45.x86_64` and a KDE Plasma
-session for the notification. Install `t2-touchid-setup` and `t2-touchid`
-from the [`celery/t2-fedora` Copr](https://copr.fedorainfracloud.org/coprs/celery/t2-fedora/).
+You need a Fedora T2 kernel from the
+[`celery/t2-fedora` Copr](https://copr.fedorainfracloud.org/coprs/celery/t2-fedora/)
+and a KDE Plasma session for the notification. With the Copr enabled, install
+the tools and the driver that matches the running kernel:
+
+```sh
+pkexec /usr/bin/dnf install t2-touchid t2-touchid-setup "t2-touchid-kmod-$(uname -r)"
+```
+
 If `t2-touchid` is already installed, update it from the same repository.
 Installing the packages does not enable Unlock Touch ID.
+
+Each T2 kernel has its own `t2-touchid-kmod` package. DNF normally installs
+it with the kernel when `t2-touchid-setup` is installed. If Copr is still
+building the driver for a new kernel, use the previous kernel until the
+build finishes. If you disabled weak dependencies in DNF, install the
+matching driver package by name: `t2-touchid-kmod-$(uname -r)`.
 
 Run `t2-touchid-setup` in a terminal as your Fedora desktop user. Choose one
 step at a time. Fedora prompts for administrator authentication when needed.

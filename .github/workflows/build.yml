@@ -27,7 +27,7 @@ jobs:
 
       - name: Check build scripts
         run: |
-          for script in ./*.sh kernel/*.sh .github/scripts/*.sh t2-touchid-setup/t2-touchid-{setup,keybag}; do
+          for script in ./*.sh kernel/*.sh .github/scripts/*.sh t2-touchid-kmod/*.sh t2-touchid-setup/t2-touchid-{setup,keybag}; do
             bash -n "$script"
           done
 
@@ -51,7 +51,7 @@ jobs:
             while IFS= read -r -d '' path; do
               package=${path%%/*}
               if [[ $path == .gitmodules ]]; then package=kernel; fi
-              if [[ $package == t2-touchid-setup || $package == t2-touchid || $path == .github/workflows/build.yml ]]; then
+              if [[ $package == t2-touchid-setup || $package == t2-touchid-kmod || $package == t2-touchid || $path == .github/workflows/build.yml ]]; then
                 recovery=true
               elif [[ $package == kernel || -f "$package/$package.spec" ]]; then
                 changed["$package"]=1
@@ -68,23 +68,27 @@ jobs:
           printf 'list=%s\n' "${packages[*]}" >> "$GITHUB_OUTPUT"
           printf 'recovery=%s\n' "$recovery" >> "$GITHUB_OUTPUT"
 
-      - name: Build the Touch ID recovery trial
+      - name: Build Unlock Touch ID for the latest Copr T2 kernel
         if: steps.packages.outputs.recovery == 'true'
         run: |
           mkdir -p "$RUNNER_TEMP/touchid-setup-rpms"
           docker run --rm \
-            -v "$PWD/t2-touchid-setup:/src:ro" \
+            -v "$PWD:/src:ro" -w /src \
             -v "$RUNNER_TEMP/touchid-setup-rpms:/out" \
             "$FEDORA_CI" bash -euo pipefail -c '
             topdir=$(mktemp -d)
             mkdir "$topdir/SOURCES"
-            cp /src/* "$topdir/SOURCES/"
-            cd "$topdir"
-            headers=kernel-devel-7.3.6-310.t2.6.1.fc45.x86_64.rpm
-            curl -fsSL --retry 3 -o "$headers" \
-              "https://download.copr.fedorainfracloud.org/results/celery/t2-fedora/fedora-45-x86_64/11414013-kernel/$headers"
-            printf "92fe67bebcff1f95fe64f62539010702937e0b16ffe30bb78349886f7855bf13  %s\n" "$headers" | sha256sum --check
-            dnf -y --setopt=install_weak_deps=False install "./$headers" gcc make elfutils-libelf-devel
+            base=https://download.copr.fedorainfracloud.org/results/celery/t2-fedora
+            repo=(--repofrompath="touchid-kernels,$base/fedora-45-x86_64"
+                  --setopt=touchid-kernels.gpgcheck=1 --setopt="touchid-kernels.gpgkey=$base/pubkey.gpg")
+            release=$(dnf "${repo[@]}" --repo=touchid-kernels --quiet repoquery --available \
+                --arch=x86_64 --latest-limit=1 --queryformat="%{version}-%{release}.%{arch}\n" "kernel-devel")
+            dnf "${repo[@]}" -y --setopt=install_weak_deps=False install \
+                "kernel-devel-$release" gcc make elfutils-libelf-devel
+            KERNEL_RELEASE=$release T2_BUILD_REVISION=1.1 COPR_RESULTDIR="$topdir/SOURCES" \
+                bash t2-touchid-kmod/prepare-sources.sh
+            rpmbuild -ba --define "_topdir $topdir" "$topdir/SOURCES/t2-touchid-kmod.spec"
+            cp /src/t2-touchid-setup/* "$topdir/SOURCES/"
             spec=$topdir/SOURCES/t2-touchid-setup.spec
             spectool -g -C "$topdir/SOURCES" "$spec"
             rpmbuild -ba --define "_topdir $topdir" "$spec"
