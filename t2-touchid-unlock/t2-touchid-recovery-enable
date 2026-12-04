@@ -30,7 +30,7 @@ shopt -s nullglob
 bundled=("$module_root/kernel/drivers/misc/t2-touchid/$module".ko*)
 shopt -u nullglob
 file=${bundled[0]:-"$module_root/extra/t2-touchid-setup/$module.ko"}
-[[ -f $file ]] || fail "Unlock Touch ID has no driver for $kernel. Update to a T2 kernel with the recovery driver, or install t2-touchid-kmod-$kernel from Copr if you need this kernel."
+[[ -f $file ]] || fail "Unlock Touch ID has no driver for $kernel. Boot a T2 kernel from Copr that includes the recovery driver."
 
 # A crash kernel skips the driver's shutdown callback. A reservation cannot
 # grow after boot, so test it even when kdump has not loaded a kernel yet.

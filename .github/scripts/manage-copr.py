@@ -159,17 +159,16 @@ bash t2-touchid-kmod/prepare-sources.sh
 
 
 def update_touchid_instructions(client, owner, project, info, repo):
-    start = "<!-- unlock-touch-id -->"
-    end = "<!-- /unlock-touch-id -->"
     previous = (info.instructions or "").replace("\r\n", "\n")
     instructions = Path(".github/copr-touchid.md").read_text().strip()
     instructions = instructions.replace("{project}", f"{owner}/{project}")
     instructions = instructions.replace("{guide}", repo.removesuffix(".git") + f"/tree/main/{TOUCHID_PACKAGE}")
-    prefix, _, section = previous.partition(start)
-    _, _, suffix = section.partition(end)
-    # The original Copr instructions had an unmarked copy of this section.
+    # Remove any older copy of the section and its markers.
+    prefix, _, section = previous.partition("<!-- unlock-touch-id -->")
+    _, _, suffix = section.partition("<!-- /unlock-touch-id -->")
     prefix = re.sub(r"^## Unlock Touch ID\n.*?(?=^#{1,2} |\Z)", "", prefix, flags=re.M | re.S)
-    updated = f"{prefix.rstrip()}\n\n{start}\n\n## Unlock Touch ID\n\n{instructions}\n\n{end}{suffix}".strip()
+    parts = (prefix.strip(), suffix.strip(), f"## Unlock Touch ID\n\n{instructions}")
+    updated = "\n\n".join(part for part in parts if part)
     if updated != previous.strip():
         client.project_proxy.edit(owner, project, instructions=updated)
 

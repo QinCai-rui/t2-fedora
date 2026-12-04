@@ -5,7 +5,7 @@
 
 Name:           t2-touchid-unlock
 Version:        0.1
-Release:        12%{?dist}
+Release:        13%{?dist}
 Summary:        Unlock Touch ID after a lockout on Apple T2 Macs
 License:        GPL-2.0-only
 URL:            https://github.com/jmurth1234/t2-touchid-linux
@@ -42,22 +42,18 @@ Requires:       python3
 Requires:       (t2-touchid-kmod-%{migration_kernel} if kernel-uname-r = %{migration_kernel})
 Provides:       t2-touchid-recovery = %{version}-%{release}
 Obsoletes:      t2-touchid-recovery < %{version}-%{release}
+# Older driver RPMs use this capability to find their matching userspace.
 Provides:       t2-touchid-setup = %{version}-%{release}
+# Direct removal of earlier releases disables the opted-in services. Let the
+# 0.1-12 upgrade package replace them before retiring that upgrade package.
 Conflicts:      t2-touchid-setup < 0.1-12
+Obsoletes:      t2-touchid-setup = 0.1-12%{?dist}
 
 %description
 Import an encrypted macOS keybag and unlock Touch ID after a confirmed lockout.
 The interactive t2-touchid-unlock command guides USB transfer and activation.
 Enable Unlock Touch ID once to start it at boot.
 Use with the t2-touchid package from the same repository.
-
-%package -n t2-touchid-setup
-Summary:        Upgrade package for existing Unlock Touch ID installations
-Requires:       %{name}%{?_isa} = %{version}-%{release}
-
-%description -n t2-touchid-setup
-Upgrades existing installations to t2-touchid-unlock. Keeping the old package
-name in the upgrade prevents its uninstall script from disabling the services.
 
 %prep
 %autosetup -n t2-touchid-linux-%{commit} -p1
@@ -68,7 +64,6 @@ cp -p %{SOURCE8} README.fedora.md
 
 %install
 install -Dm0755 %{SOURCE10} %{buildroot}%{_bindir}/t2-touchid-unlock
-ln -s t2-touchid-unlock %{buildroot}%{_bindir}/t2-touchid-setup
 install -Dm0755 %{SOURCE1} %{buildroot}%{_bindir}/t2-touchid-keybag
 install -Dm0755 %{SOURCE2} %{buildroot}%{_bindir}/t2-touchid-recovery-enable
 install -Dm0755 %{SOURCE3} %{buildroot}%{recovery_libexec}/unlock
@@ -93,7 +88,6 @@ install -dm0700 %{buildroot}%{_localstatedir}/lib/t2-touchid-recovery
 %files
 %license LICENSE
 %doc README.fedora.md
-%{_bindir}/t2-touchid-setup
 %{_bindir}/t2-touchid-unlock
 %{_bindir}/t2-touchid-keybag
 %{_bindir}/t2-touchid-recovery-enable
@@ -103,47 +97,48 @@ install -dm0700 %{buildroot}%{_localstatedir}/lib/t2-touchid-recovery
 %{_datadir}/polkit-1/actions/org.t2linux.touchid-recovery.policy
 %attr(0700,root,root) %dir %{_localstatedir}/lib/t2-touchid-recovery
 
-%files -n t2-touchid-setup
-
 %changelog
-* Fri Dec 04 2026 T2 Fedora contributors - 0.1-12
+* Fri Dec 04 2026 Raymont Qin <git@qincai.xyz> - 0.1-13
+- Ship only the Unlock Touch ID package and command.
+
+* Fri Dec 04 2026 Raymont Qin <git@qincai.xyz> - 0.1-12
 - Rename the package and command to t2-touchid-unlock, with compatibility for existing installations.
 - Load the recovery driver shipped with the T2 kernel and retain support for older driver RPMs.
 
-* Fri Dec 04 2026 T2 Fedora contributors - 0.1-11
+* Fri Dec 04 2026 Raymont Qin <git@qincai.xyz> - 0.1-11
 - Move the recovery driver into packages built separately for each T2 kernel.
 
-* Thu Dec 03 2026 T2 Fedora contributors - 0.1-10
+* Thu Dec 03 2026 Raymont Qin <git@qincai.xyz> - 0.1-10
 - Authenticate both verified keybag handles and confirm the sensor's lockout cleared.
 - Keep fingerprint service activation from interrupting recovery.
 
-* Thu Dec 03 2026 T2 Fedora contributors - 0.1-9
+* Thu Dec 03 2026 Raymont Qin <git@qincai.xyz> - 0.1-9
 - Open the password dialog with Plasma's current display settings.
 - Close the lockout notification with the correct D-Bus interface.
 
-* Thu Dec 03 2026 T2 Fedora contributors - 0.1-8
+* Thu Dec 03 2026 Raymont Qin <git@qincai.xyz> - 0.1-8
 - Install the driver under the kernel module tree so SELinux permits loading it at boot.
 
-* Thu Dec 03 2026 T2 Fedora contributors - 0.1-7
+* Thu Dec 03 2026 Raymont Qin <git@qincai.xyz> - 0.1-7
 - Start Unlock Touch ID at boot after a one-time opt-in.
 
-* Thu Dec 03 2026 T2 Fedora contributors - 0.1-6
+* Thu Dec 03 2026 Raymont Qin <git@qincai.xyz> - 0.1-6
 - Show separate choices for reusing a saved keybag and importing a separate file.
 - Reuse a validated import without asking for the macOS account IDs again.
 
-* Wed Dec 02 2026 T2 Fedora contributors - 0.1-5
+* Wed Dec 02 2026 Raymont Qin <git@qincai.xyz> - 0.1-5
 - Clarify first-time setup and how to reuse a saved keybag.
 - Use Unlock Touch ID in the setup guide, prompts, and notifications.
 - Enable Unlock Touch ID without extra kernel options.
 
-* Wed Dec 02 2026 T2 Fedora contributors - 0.1-4
+* Wed Dec 02 2026 Raymont Qin <git@qincai.xyz> - 0.1-4
 - Verify the live keybag account and PCI command before sending recovery requests.
 
-* Wed Dec 02 2026 T2 Fedora contributors - 0.1-3
+* Wed Dec 02 2026 Raymont Qin <git@qincai.xyz> - 0.1-3
 - Guide USB transfer, keybag import, and trial activation from the terminal.
 
-* Wed Dec 02 2026 T2 Fedora contributors - 0.1-2
+* Wed Dec 02 2026 Raymont Qin <git@qincai.xyz> - 0.1-2
 - Verify the exported macOS account and use both keybag handles on retry.
 
-* Wed Dec 02 2026 T2 Fedora contributors - 0.1-1
+* Wed Dec 02 2026 Raymont Qin <git@qincai.xyz> - 0.1-1
 - Package the Touch ID recovery trial and encrypted keybag import.

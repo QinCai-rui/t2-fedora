@@ -128,7 +128,7 @@ class TouchIDBuildTest(unittest.TestCase):
             "Fedora setup.\r\n\r\n## Unlock Touch ID\r\n\r\nOld instructions.\r\n"
             "\r\n## Firmware\r\n\r\nWi-Fi setup.\r\n"
             "\r\n<!-- unlock-touch-id -->\r\n\r\n## Unlock Touch ID\r\n\r\n"
-            "Previous instructions.\r\n\r\n<!-- /unlock-touch-id -->\r\n"
+            "Previous instructions.\r\n\r\n<!-- /unlock-touch-id -->\r\n\r\nMore instructions.\r\n"
         ))
         args = (client, "owner", "project", info, "https://example.test/repo.git")
         copr.update_touchid_instructions(*args)
@@ -138,10 +138,12 @@ class TouchIDBuildTest(unittest.TestCase):
         self.assertEqual(updated.count("## Unlock Touch ID\n"), 1)
         self.assertNotIn("Old instructions.", updated)
         self.assertNotIn("Previous instructions.", updated)
+        self.assertIn("More instructions.", updated)
+        self.assertNotIn("<!--", updated)
         self.assertIn("dnf install t2-touchid t2-touchid-unlock", updated)
         self.assertIn("https://example.test/repo/tree/main/t2-touchid-unlock", updated)
-        self.assertIn("t2-touchid-kmod-$(uname -r)", updated)
-        info.instructions = updated + "\n\nMore instructions."
+        self.assertNotIn("t2-touchid-kmod", updated)
+        info.instructions = updated
         client.project_proxy.edit.reset_mock()
         copr.update_touchid_instructions(*args)
         client.project_proxy.edit.assert_not_called()
