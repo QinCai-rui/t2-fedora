@@ -164,7 +164,7 @@ case ${1:-} in
         printf 'Encrypted keybag SHA-256: %s\n' "${digest%% *}"
         if [[ $# -le 2 ]]; then
             printf '%s\n' 'Keep the UID and SHA-256 separately from the drive. Eject the drive and shut down.' \
-                'Start Fedora and run t2-touchid-setup import.'
+                'Start Fedora and run t2-touchid-unlock import.'
         fi
         ;;
     seal)
@@ -180,7 +180,7 @@ case ${1:-} in
         [[ $3 =~ ^[0-9A-Fa-f]{64}$ ]] || fail 'Enter the SHA-256 printed by the macOS export.'
         input=${4:-/boot/efi/$transfer_file}
         [[ -s $state/recipient/key.pem && -s $state/recipient/recipient.pem ]] ||
-            fail 'Fedora cannot find the key used to decrypt this export. Run t2-touchid-setup prepare on Fedora and make a new USB export.'
+            fail 'Fedora cannot find the key used to decrypt this export. Run t2-touchid-unlock prepare on Fedora and make a new USB export.'
         [[ ! -e $state/keybag && ! -L $state/keybag ]] ||
             fail "A keybag is already configured. To replace it, back up $state/keybag first."
 
@@ -219,7 +219,7 @@ PY
         flock -n 9 || fail 'Touch ID setup or unlock is already running. Wait for it to finish and try again.'
         input=$state/keybag/keybag.p7m
         [[ -s $input && -s $state/keybag/macos-uid ]] ||
-            fail 'No keybag from a previous Touch ID setup was found. For first-time setup, run t2-touchid-setup prepare.'
+            fail 'No keybag from a previous Touch ID setup was found. For first-time setup, run t2-touchid-unlock prepare.'
         uid=$(<"$state/keybag/macos-uid")
         [[ $uid =~ $uid_pattern ]] || fail 'The saved keybag has no valid macOS UID.'
         if [[ $# == 3 ]]; then

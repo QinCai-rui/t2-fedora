@@ -18,12 +18,8 @@ FAILED = {"failed", "skipped"}
 KERNEL_MARKER = "# t2-fedora kernel "
 KMOD_MARKER = "# t2-fedora Touch ID module "
 KMOD_PREFIX = "t2-touchid-kmod-"
+TOUCHID_PACKAGE = "t2-touchid-unlock"
 T2_KERNEL_RELEASE = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+-[0-9]+\.t2(?:\.[0-9]+\.[0-9]+)?\.fc[0-9]+\.x86_64")
-# Keep the old setup kernel working on upgrade, and cover its current replacement.
-TOUCHID_MIGRATION_KMODS = {
-    KMOD_PREFIX + "7.3.6-310.t2.6.1.fc45.x86_64",
-    KMOD_PREFIX + "7.3.6-310.t2.16.1.fc45.x86_64",
-}
 
 
 def git(*args):
@@ -99,12 +95,23 @@ def build_reason(package, previous, revision, rebuild):
         return f"new commit after {build.state} build {build.id}"
     paths = [package]
     if package.startswith(KMOD_PREFIX):
-        paths = ["t2-touchid-kmod", "t2-touchid-setup/active-trial.patch"]
+        paths = ["t2-touchid-kmod", f"{TOUCHID_PACKAGE}/active-trial.patch"]
+    elif package == "kernel":
+        paths.append(f"{TOUCHID_PACKAGE}/active-trial.patch")
     same_inputs = subprocess.run(
         ["git", "diff", "--quiet", built_revision, revision, "--", *paths],
         check=False,
     ).returncode == 0
-    return None if same_inputs else "package inputs changed"
+    if not same_inputs:
+        return "package inputs changed"
+    if package == "kernel":
+        spec = f"{TOUCHID_PACKAGE}/{TOUCHID_PACKAGE}.spec"
+        pattern = r"^%global commit [0-9a-f]{40}$"
+        before = re.findall(pattern, git("show", f"{built_revision}:{spec}"), re.M)
+        after = re.findall(pattern, git("show", f"{revision}:{spec}"), re.M)
+        if before != after:
+            return "Touch ID driver source changed"
+    return None
 
 
 def repoquery(repo_url, *args):
@@ -124,18 +131,11 @@ def has_nonempty_provider(repo_url):
 
 
 def published_kmods(repo_url):
-    entries = repoquery(repo_url, "--available", "--arch=x86_64",
-                        "--queryformat=%{name} %{version}-%{release}.%{arch}\\n",
-                        "kernel-devel", f"{KMOD_PREFIX}*")
-    targets = set()
-    available = set()
-    for entry in entries.splitlines():
-        name, _, release = entry.partition(" ")
-        if name == "kernel-devel" and T2_KERNEL_RELEASE.fullmatch(release):
-            targets.add(KMOD_PREFIX + release)
-        elif name.startswith(KMOD_PREFIX):
-            available.add(name)
-    return targets, available
+    options = ("--available", "--arch=x86_64", "--queryformat=%{version}-%{release}.%{arch}\\n")
+    headers = repoquery(repo_url, *options, "kernel-devel")
+    integrated = repoquery(repo_url, *options, "--whatprovides=t2-touchid-kernel-driver")
+    return {KMOD_PREFIX + release for release in set(headers.splitlines()) - set(integrated.splitlines())
+            if T2_KERNEL_RELEASE.fullmatch(release)}
 
 
 def submit_kmod(proxy, owner, project, chroot, repo, revision, kernel_release, build_revision):
@@ -164,7 +164,7 @@ def update_touchid_instructions(client, owner, project, info, repo):
     previous = (info.instructions or "").replace("\r\n", "\n")
     instructions = Path(".github/copr-touchid.md").read_text().strip()
     instructions = instructions.replace("{project}", f"{owner}/{project}")
-    instructions = instructions.replace("{guide}", repo.removesuffix(".git") + "/tree/main/t2-touchid-setup")
+    instructions = instructions.replace("{guide}", repo.removesuffix(".git") + f"/tree/main/{TOUCHID_PACKAGE}")
     prefix, _, section = previous.partition(start)
     _, _, suffix = section.partition(end)
     updated = f"{prefix.rstrip()}\n\n{start}\n\n## Unlock Touch ID\n\n{instructions}\n\n{end}{suffix}".strip()
@@ -199,14 +199,12 @@ def submit(client, args):
         spec.parent.name for spec in Path(".").glob("*/*.spec")
         if spec.stem == spec.parent.name and spec.stem != "t2-touchid-kmod"
     }
-    kmods, available_kmods = set(), set()
-    if "t2-touchid-setup" in packages:
+    if TOUCHID_PACKAGE in packages:
         try:
-            kmods, available_kmods = published_kmods(info.chroot_repos[args.chroot])
+            packages.update(published_kmods(info.chroot_repos[args.chroot]))
         except subprocess.CalledProcessError:
             # A new project has no package metadata until its first build publishes.
             print("Touch ID: Copr package metadata unavailable; will check again on the next run", flush=True)
-        packages.update(kmods)
     latest = latest_builds(proxy, owner, project, args.chroot, repo, packages)
     nonempty = latest.get("rust-nonempty")
     nonempty_build = nonempty[0] if nonempty else None
@@ -229,11 +227,6 @@ def submit(client, args):
                 # A later scheduled pass also picks up a deferred manual rebuild.
                 reason = "new rust-nonempty build"
             if not reason:
-                continue
-            if package == "t2-touchid-setup" and (
-                not available_kmods or (kmods & TOUCHID_MIGRATION_KMODS) - available_kmods
-            ):
-                print("t2-touchid-setup: waiting for the matching drivers to appear in Copr", flush=True)
                 continue
             if package == "t2fanrd":
                 if not nonempty_build or nonempty_build.state != "succeeded":
@@ -262,7 +255,7 @@ def submit(client, args):
                 )
                 build = proxy.create_from_custom(
                     owner, project, script, script_chroot=args.chroot,
-                    script_builddeps="git koji rpmdevtools", script_resultdir="t2-fedora/kernel",
+                    script_builddeps="git koji rpmdevtools curl python3", script_resultdir="t2-fedora/kernel",
                     buildopts=options,
                 )
             elif package.startswith(KMOD_PREFIX):
@@ -278,8 +271,15 @@ def submit(client, args):
             print(f"{package}: {COPR}/coprs/build/{build.id}/", flush=True)
     finally:
         output("builds", builds)
-    if "t2-touchid-setup" in packages and not args.dry_run:
-        update_touchid_instructions(client, owner, project, info, repo)
+    if TOUCHID_PACKAGE in packages and not args.dry_run:
+        try:
+            published = repoquery(info.chroot_repos[args.chroot], "--available", "--queryformat=%{name}\\n",
+                                  TOUCHID_PACKAGE)
+        except subprocess.CalledProcessError:
+            print("Touch ID: waiting for Copr package metadata before updating the instructions", flush=True)
+        else:
+            if TOUCHID_PACKAGE in published.splitlines():
+                update_touchid_instructions(client, owner, project, info, repo)
 
 
 def watch(client, builds):

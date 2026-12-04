@@ -1,0 +1,7 @@
+config APPLE_T2_TOUCHID
+	tristate "Apple T2 Touch ID recovery transport"
+	depends on X86_64 && PCI && m
+	select CRYPTO_LIB_SHA256
+	help
+	  Apple T2 Secure Enclave transport for Unlock Touch ID.
+	  Build it as a module so the opted-in recovery service can load it.

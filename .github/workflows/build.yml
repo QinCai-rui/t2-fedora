@@ -27,7 +27,7 @@ jobs:
 
       - name: Check build scripts
         run: |
-          for script in ./*.sh kernel/*.sh .github/scripts/*.sh t2-touchid-kmod/*.sh t2-touchid-setup/t2-touchid-{setup,keybag}; do
+          for script in ./*.sh kernel/*.sh kernel/touchid/*.sh .github/scripts/*.sh t2-touchid-kmod/*.sh t2-touchid-unlock/t2-touchid-{unlock,keybag,recovery-enable}; do
             bash -n "$script"
           done
 
@@ -51,7 +51,7 @@ jobs:
             while IFS= read -r -d '' path; do
               package=${path%%/*}
               if [[ $path == .gitmodules ]]; then package=kernel; fi
-              if [[ $package == t2-touchid-setup || $package == t2-touchid-kmod || $package == t2-touchid || $path == .github/workflows/build.yml ]]; then
+              if [[ $package == t2-touchid-unlock || $package == t2-touchid-kmod || $package == t2-touchid || $path == .github/workflows/build.yml ]]; then
                 recovery=true
               elif [[ $package == kernel || -f "$package/$package.spec" ]]; then
                 changed["$package"]=1
@@ -59,6 +59,10 @@ jobs:
             done < "$RUNNER_TEMP/changed-files"
             if [[ $recovery == true ]]; then
               changed[t2-touchid]=1
+            fi
+            if ! git diff --quiet "$BASE" HEAD -- t2-touchid-unlock/active-trial.patch ||
+              ! git diff -G '^%global commit ' --quiet "$BASE" HEAD -- t2-touchid-unlock/t2-touchid-unlock.spec; then
+              changed[kernel]=1
             fi
             if [[ -n ${changed[t2fanrd]:-} ]]; then
               changed[rust-nonempty]=1
@@ -68,28 +72,19 @@ jobs:
           printf 'list=%s\n' "${packages[*]}" >> "$GITHUB_OUTPUT"
           printf 'recovery=%s\n' "$recovery" >> "$GITHUB_OUTPUT"
 
-      - name: Build Unlock Touch ID for the latest Copr T2 kernel
+      - name: Build Unlock Touch ID
         if: steps.packages.outputs.recovery == 'true'
         run: |
-          mkdir -p "$RUNNER_TEMP/touchid-setup-rpms"
+          mkdir -p "$RUNNER_TEMP/touchid-unlock-rpms"
           docker run --rm \
             -v "$PWD:/src:ro" -w /src \
-            -v "$RUNNER_TEMP/touchid-setup-rpms:/out" \
+            -v "$RUNNER_TEMP/touchid-unlock-rpms:/out" \
             "$FEDORA_CI" bash -euo pipefail -c '
             topdir=$(mktemp -d)
             mkdir "$topdir/SOURCES"
-            base=https://download.copr.fedorainfracloud.org/results/celery/t2-fedora
-            repo=(--repofrompath="touchid-kernels,$base/fedora-45-x86_64"
-                  --setopt=touchid-kernels.gpgcheck=1 --setopt="touchid-kernels.gpgkey=$base/pubkey.gpg")
-            release=$(dnf "${repo[@]}" --repo=touchid-kernels --quiet repoquery --available \
-                --arch=x86_64 --latest-limit=1 --queryformat="%{version}-%{release}.%{arch}\n" "kernel-devel")
-            dnf "${repo[@]}" -y --setopt=install_weak_deps=False install \
-                "kernel-devel-$release" gcc make elfutils-libelf-devel
-            KERNEL_RELEASE=$release T2_BUILD_REVISION=1.1 COPR_RESULTDIR="$topdir/SOURCES" \
-                bash t2-touchid-kmod/prepare-sources.sh
-            rpmbuild -ba --define "_topdir $topdir" "$topdir/SOURCES/t2-touchid-kmod.spec"
-            cp /src/t2-touchid-setup/* "$topdir/SOURCES/"
-            spec=$topdir/SOURCES/t2-touchid-setup.spec
+            cp /src/t2-touchid-unlock/* "$topdir/SOURCES/"
+            spec=$topdir/SOURCES/t2-touchid-unlock.spec
+            dnf -y --setopt=install_weak_deps=False builddep --spec "$spec"
             spectool -g -C "$topdir/SOURCES" "$spec"
             rpmbuild -ba --define "_topdir $topdir" "$spec"
             cp "$topdir"/RPMS/x86_64/*.rpm "$topdir"/SRPMS/*.src.rpm /out/
@@ -98,8 +93,8 @@ jobs:
       - uses: actions/upload-artifact@v7.0.2
         if: steps.packages.outputs.recovery == 'true'
         with:
-          name: touchid-setup-rpms
-          path: ${{ runner.temp }}/touchid-setup-rpms/*.rpm
+          name: touchid-unlock-rpms
+          path: ${{ runner.temp }}/touchid-unlock-rpms/*.rpm
           if-no-files-found: error
 
       - name: Free disk space for the kernel

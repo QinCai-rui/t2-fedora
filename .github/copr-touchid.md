@@ -1,15 +1,21 @@
 To recover Touch ID after a lockout, boot a T2 kernel from `{project}` and install
-the setup tools, fingerprint bridge, and recovery driver for the running kernel:
+the setup tools and fingerprint bridge:
 
 ```sh
-pkexec /usr/bin/dnf install t2-touchid t2-touchid-setup "t2-touchid-kmod-$(uname -r)"
+pkexec /usr/bin/dnf install t2-touchid t2-touchid-unlock
 ```
 
-Follow the [Unlock Touch ID setup guide]({guide}) to import or reuse your
-macOS keybag, then enable Unlock Touch ID once. Installing the packages alone
-does not enable it.
+Run `t2-touchid-unlock` and follow the [setup guide]({guide}). If Fedora already
+has a saved keybag, you can reuse it. Enable Unlock Touch ID once. Installing
+the packages alone does not enable it.
 
-Each new T2 kernel gets its own recovery driver package. DNF normally installs
-it with the kernel if you have `t2-touchid-setup` installed. If there is no
-matching driver yet, keep using the previous kernel until the Copr build
-finishes. Run the same install command if DNF skips the driver.
+If you already use `t2-touchid-setup`, a normal upgrade installs
+`t2-touchid-unlock` and keeps your keybag and opt-in.
+
+New T2 kernels include the recovery driver in `kernel-modules-core`. It
+updates with the kernel. If you boot an older T2 kernel without the driver,
+install the matching package:
+
+```sh
+pkexec /usr/bin/dnf install "t2-touchid-kmod-$(uname -r)"
+```

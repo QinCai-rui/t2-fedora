@@ -57,7 +57,7 @@ while pos < end:
 if uuid is None:
     invalid()
 if user is None:
-    sys.exit("This keybag does not contain a macOS account ID. Make a new USB export using t2-touchid-setup prepare.")
+    sys.exit("This keybag does not contain a macOS account ID. Make a new USB export using t2-touchid-unlock prepare.")
 if legacy:
     # The old file lacks a header tying the embedded account ID to the selected UID.
     if not any(user):

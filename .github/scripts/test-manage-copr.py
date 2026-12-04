@@ -94,15 +94,12 @@ class TouchIDBuildTest(unittest.TestCase):
     def test_only_targets_published_t2_headers(self, repoquery):
         current = "7.3.6-310.t2.16.1.fc45.x86_64"
         next_release = "7.3.7-311.t2.17.1.fc45.x86_64"
-        repoquery.return_value = "\n".join([
-            "kernel-devel 7.3.6-300.fc45.x86_64",
-            f"kernel-devel {current}",
-            f"kernel-devel {next_release}",
-            f"t2-touchid-kmod-{current} 0.1-20.1.fc45.x86_64",
-        ])
-        targets, available = copr.published_kmods(REPO_URL)
-        self.assertEqual(targets, {copr.KMOD_PREFIX + current, copr.KMOD_PREFIX + next_release})
-        self.assertEqual(available, {copr.KMOD_PREFIX + current})
+        repoquery.side_effect = [
+            f"7.3.6-300.fc45.x86_64\n{current}\n{next_release}\n",
+            f"{next_release}\n",
+        ]
+        self.assertEqual(copr.published_kmods(REPO_URL), {copr.KMOD_PREFIX + current})
+        self.assertIn("--whatprovides=t2-touchid-kernel-driver", repoquery.call_args.args)
 
     def test_tracks_the_exact_kernel_while_source_build_is_pending(self):
         kernel = "7.3.6-310.t2.16.1.fc45.x86_64"
@@ -132,6 +129,8 @@ class TouchIDBuildTest(unittest.TestCase):
         copr.update_touchid_instructions(*args)
         updated = client.project_proxy.edit.call_args.kwargs["instructions"]
         self.assertTrue(updated.startswith("Fedora setup."))
+        self.assertIn("dnf install t2-touchid t2-touchid-unlock", updated)
+        self.assertIn("https://example.test/repo/tree/main/t2-touchid-unlock", updated)
         self.assertIn("t2-touchid-kmod-$(uname -r)", updated)
         info.instructions = updated + "\n\nMore instructions."
         client.project_proxy.edit.reset_mock()

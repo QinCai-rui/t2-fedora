@@ -36,6 +36,7 @@ sed -i "/%define with_debug /c %define with_debug 0" "kernel.spec"
 # Add our patches
 sed -i "/Patch1:/a Patch2: t2linux-combined.patch" "kernel.spec"
 sed -i "/ApplyOptionalPatch patch-%{patchversion}-redhat.patch/a ApplyOptionalPatch t2linux-combined.patch" "kernel.spec"
+bash "$kernel_dir/touchid/prepare.sh"
 
 # cp "linux-t2-patches/extra_config" "kernel-local"
 cat << 'EOF' > "kernel-local"
@@ -68,6 +69,7 @@ function set_kconfig_x86_64 {
 }
 
 set_kconfig_x86_64 'CONFIG_APPLE_BCE=m'
+set_kconfig_x86_64 'CONFIG_APPLE_T2_TOUCHID=m'
 
 for file in kernel-*-fedora.config; do
   write_kconfig_to_file '# CONFIG_MFD_MACSMC_CORE is not set' "$file"

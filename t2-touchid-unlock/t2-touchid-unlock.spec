@@ -1,10 +1,11 @@
 %global commit ea46d8a0aef3e73b0e2f747aa18721dbcd265bce
 %global recovery_libexec %{_libexecdir}/t2-touchid-recovery
 %global debug_package %{nil}
+%global migration_kernel 7.3.6-310.t2.6.1.fc45.x86_64
 
-Name:           t2-touchid-setup
+Name:           t2-touchid-unlock
 Version:        0.1
-Release:        11%{?dist}
+Release:        12%{?dist}
 Summary:        Unlock Touch ID after a lockout on Apple T2 Macs
 License:        GPL-2.0-only
 URL:            https://github.com/jmurth1234/t2-touchid-linux
@@ -18,14 +19,13 @@ Source6:        t2-touchid-recovery-notify.service
 Source7:        org.t2linux.touchid-recovery.policy
 Source8:        README.md
 Source9:        service-guard
-Source10:       t2-touchid-setup
+Source10:       t2-touchid-unlock
 Source11:       t2-touchid-unlock.service
 Patch0:         active-trial.patch
 ExclusiveArch:  x86_64
 
 BuildRequires:  gcc
 BuildRequires:  systemd-rpm-macros
-Requires:       t2-touchid-kmod
 Requires:       coreutils
 Requires:       diffutils
 Requires:       fprintd
@@ -37,14 +37,27 @@ Requires:       util-linux-core
 Requires:       kdialog
 Requires:       libnotify
 Requires:       python3
+# The old setup RPM owned the module for this kernel. Keep it on upgrade even
+# when DNF is configured to skip the legacy kmod's weak dependency.
+Requires:       (t2-touchid-kmod-%{migration_kernel} if kernel-uname-r = %{migration_kernel})
 Provides:       t2-touchid-recovery = %{version}-%{release}
 Obsoletes:      t2-touchid-recovery < %{version}-%{release}
+Provides:       t2-touchid-setup = %{version}-%{release}
+Conflicts:      t2-touchid-setup < 0.1-12
 
 %description
 Import an encrypted macOS keybag and unlock Touch ID after a confirmed lockout.
-The interactive t2-touchid-setup command guides USB transfer and activation.
+The interactive t2-touchid-unlock command guides USB transfer and activation.
 Enable Unlock Touch ID once to start it at boot.
 Use with the t2-touchid package from the same repository.
+
+%package -n t2-touchid-setup
+Summary:        Upgrade package for existing Unlock Touch ID installations
+Requires:       %{name}%{?_isa} = %{version}-%{release}
+
+%description -n t2-touchid-setup
+Upgrades existing installations to t2-touchid-unlock. Keeping the old package
+name in the upgrade prevents its uninstall script from disabling the services.
 
 %prep
 %autosetup -n t2-touchid-linux-%{commit} -p1
@@ -54,7 +67,8 @@ cp -p %{SOURCE8} README.fedora.md
 %{__cc} %{build_cflags} -Wall -Wextra -Werror %{build_ldflags} -o src/t2-aks-tool src/t2-aks-tool.c
 
 %install
-install -Dm0755 %{SOURCE10} %{buildroot}%{_bindir}/t2-touchid-setup
+install -Dm0755 %{SOURCE10} %{buildroot}%{_bindir}/t2-touchid-unlock
+ln -s t2-touchid-unlock %{buildroot}%{_bindir}/t2-touchid-setup
 install -Dm0755 %{SOURCE1} %{buildroot}%{_bindir}/t2-touchid-keybag
 install -Dm0755 %{SOURCE2} %{buildroot}%{_bindir}/t2-touchid-recovery-enable
 install -Dm0755 %{SOURCE3} %{buildroot}%{recovery_libexec}/unlock
@@ -80,6 +94,7 @@ install -dm0700 %{buildroot}%{_localstatedir}/lib/t2-touchid-recovery
 %license LICENSE
 %doc README.fedora.md
 %{_bindir}/t2-touchid-setup
+%{_bindir}/t2-touchid-unlock
 %{_bindir}/t2-touchid-keybag
 %{_bindir}/t2-touchid-recovery-enable
 %{recovery_libexec}/
@@ -88,7 +103,13 @@ install -dm0700 %{buildroot}%{_localstatedir}/lib/t2-touchid-recovery
 %{_datadir}/polkit-1/actions/org.t2linux.touchid-recovery.policy
 %attr(0700,root,root) %dir %{_localstatedir}/lib/t2-touchid-recovery
 
+%files -n t2-touchid-setup
+
 %changelog
+* Fri Dec 04 2026 T2 Fedora contributors - 0.1-12
+- Rename the package and command to t2-touchid-unlock, with compatibility for existing installations.
+- Load the recovery driver shipped with the T2 kernel and retain support for older driver RPMs.
+
 * Fri Dec 04 2026 T2 Fedora contributors - 0.1-11
 - Move the recovery driver into packages built separately for each T2 kernel.
 

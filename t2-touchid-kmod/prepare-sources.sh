@@ -6,7 +6,7 @@ set -euo pipefail
 
 output=${COPR_RESULTDIR:?}
 mkdir -p "$output"
-cp t2-touchid-setup/active-trial.patch "$output/"
+cp t2-touchid-unlock/active-trial.patch "$output/"
 spec="$output/t2-touchid-kmod.spec"
 sed -e "s/@KERNEL_RELEASE@/$KERNEL_RELEASE/" -e "s/@BUILD_REVISION@/$T2_BUILD_REVISION/" \
     t2-touchid-kmod/t2-touchid-kmod.spec > "$spec"

@@ -37,11 +37,11 @@ podman run --rm --privileged -v "$PWD":/repo:z ghcr.io/t2linux/fedora-ci:45 /rep
 
 The build writes its output to `builddir/`. To build a supporting package, replace
 `kernel` with the name of the directory that contains its RPM spec file. The
-`t2-touchid-setup` package uses a separate build in PR CI.
+`t2-touchid-unlock` package uses a separate build in PR CI.
 
 ## Unlock Touch ID on Fedora
 
-The [setup guide](t2-touchid-setup/README.md) explains how to save your
+The [setup guide](t2-touchid-unlock/README.md) explains how to save your
 macOS keybag and use your macOS login password after a lockout on Fedora.
 
 ## Kernel updates
