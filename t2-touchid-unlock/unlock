@@ -161,7 +161,7 @@ ask_password
 exec 9>/run/t2-keybag-trial.lock
 flock -n 9 || fail 'Touch ID setup or unlock is already running. Wait for it to finish and try again.'
 driver=/sys/class/misc/t2-aks/device/driver
-[[ -c /dev/t2-aks && -L $driver && $(readlink -f "$driver") == */t2_sep_transport_trial ]] ||
+[[ -c /dev/t2-aks && -L $driver && $driver -ef /sys/bus/pci/drivers/t2_touchid_recovery ]] ||
     fail 'Run t2-touchid-unlock enable before trying to unlock Touch ID.'
 systemctl is-active --quiet "$bridge" ||
     fail 'The Touch ID service is not running. Check systemctl status kait2en-t2-touchid.service.'

@@ -29,6 +29,7 @@ spec = Path("kernel.spec")
 text = spec.read_text()
 source = "Patch1: patch-%{patchversion}-redhat.patch\n"
 prep = "# Any further pre-build tree manipulations happen here.\n"
+kernel_requires = "Requires: %{name}-modules-core-uname-r = %{KVERREL}\n"
 provides = "Provides: %{name}%{?1:-%{1}}-modules-core-uname-r = %{KVERREL}%{uname_suffix %{?1}}\\\n"
 file_list = '        create_module_file_list "kernel" ../modules-core.list ../kernel${Variant:+-${Variant}}-modules-core.list 1 0\n'
 
@@ -39,12 +40,14 @@ tar -xf %{SOURCE3003}
 printf '\nsource "drivers/misc/t2-touchid/Kconfig"\n' >> drivers/misc/Kconfig
 printf '\nobj-$(CONFIG_APPLE_T2_TOUCHID) += t2-touchid/\n' >> drivers/misc/Makefile
 """),
+    (kernel_requires, kernel_requires + "%ifarch x86_64\n"
+     "Provides: t2-touchid-recovery-driver\n%endif\n"),
     (provides, provides + "%ifarch x86_64\\\n"
      "Provides: t2-touchid-kernel-driver = %{KVERREL}%{uname_suffix %{?1}}\\\n"
-     "Requires: (t2-touchid-unlock >= 0.1-12 if t2-touchid-setup)\\\n%endif\\\n"),
+     "Requires: (t2-touchid-unlock >= 0.1-14 if t2-touchid-setup)\\\n%endif\\\n"),
     (file_list, file_list + r"""
 %ifarch x86_64
-        grep -Eq '/drivers/misc/t2-touchid/t2_sep_transport_trial\.ko(\.[a-z0-9]+)?$' \
+        grep -Eq '/drivers/misc/t2-touchid/t2_touchid_recovery\.ko(\.[a-z0-9]+)?$' \
             "../kernel${Variant:+-${Variant}}-modules-core.list" || {
             echo "Unlock Touch ID driver is missing from kernel-modules-core for $KernelVer" >&2
             exit 1

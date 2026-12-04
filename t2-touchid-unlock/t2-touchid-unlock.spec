@@ -1,11 +1,10 @@
 %global commit ea46d8a0aef3e73b0e2f747aa18721dbcd265bce
 %global recovery_libexec %{_libexecdir}/t2-touchid-recovery
 %global debug_package %{nil}
-%global migration_kernel 7.3.6-310.t2.6.1.fc45.x86_64
 
 Name:           t2-touchid-unlock
 Version:        0.1
-Release:        13%{?dist}
+Release:        14%{?dist}
 Summary:        Unlock Touch ID after a lockout on Apple T2 Macs
 License:        GPL-2.0-only
 URL:            https://github.com/jmurth1234/t2-touchid-linux
@@ -37,9 +36,7 @@ Requires:       util-linux-core
 Requires:       kdialog
 Requires:       libnotify
 Requires:       python3
-# The old setup RPM owned the module for this kernel. Keep it on upgrade even
-# when DNF is configured to skip the legacy kmod's weak dependency.
-Requires:       (t2-touchid-kmod-%{migration_kernel} if kernel-uname-r = %{migration_kernel})
+Requires:       t2-touchid-recovery-driver
 Provides:       t2-touchid-recovery = %{version}-%{release}
 Obsoletes:      t2-touchid-recovery < %{version}-%{release}
 # Older driver RPMs use this capability to find their matching userspace.
@@ -98,6 +95,9 @@ install -dm0700 %{buildroot}%{_localstatedir}/lib/t2-touchid-recovery
 %attr(0700,root,root) %dir %{_localstatedir}/lib/t2-touchid-recovery
 
 %changelog
+* Fri Dec 04 2026 Raymont Qin <git@qincai.xyz> - 0.1-14
+- Use the t2_touchid_recovery driver bundled with the current T2 kernel.
+
 * Fri Dec 04 2026 Raymont Qin <git@qincai.xyz> - 0.1-13
 - Ship only the Unlock Touch ID package and command.
 

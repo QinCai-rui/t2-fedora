@@ -5,10 +5,10 @@ fingerprint sensor after a lockout on Fedora. It needs a file from your
 macOS account called a keybag. You can export it to a USB drive or reuse
 a keybag you already saved.
 
-You need a Fedora T2 kernel with the recovery driver from the
+Boot the latest Fedora T2 kernel from the
 [`celery/t2-fedora` Copr](https://copr.fedorainfracloud.org/coprs/celery/t2-fedora/)
-and a KDE Plasma session for the notification. With the Copr enabled, install
-the setup tools and fingerprint bridge:
+and use KDE Plasma to get lockout notifications. With the Copr enabled,
+install the setup tools and fingerprint bridge:
 
 ```sh
 pkexec /usr/bin/dnf install t2-touchid t2-touchid-unlock

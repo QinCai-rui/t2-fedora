@@ -21,7 +21,7 @@ if [[ $# == 1 && $1 == --persistent ]]; then
 fi
 [[ $# == 0 ]] || fail 'Run t2-touchid-unlock enable as your Fedora desktop user.'
 
-module=t2_sep_transport_trial
+module=t2_touchid_recovery
 bridge=kait2en-t2-touchid.service
 runtime=/run/t2-touchid-recovery
 kernel=$(uname -r)
@@ -29,8 +29,8 @@ module_root=/usr/lib/modules/$kernel
 shopt -s nullglob
 bundled=("$module_root/kernel/drivers/misc/t2-touchid/$module".ko*)
 shopt -u nullglob
-file=${bundled[0]:-"$module_root/extra/t2-touchid-setup/$module.ko"}
-[[ -f $file ]] || fail "Unlock Touch ID has no driver for $kernel. Boot a T2 kernel from Copr that includes the recovery driver."
+file=${bundled[0]:-}
+[[ -f $file ]] || fail "Unlock Touch ID has no driver for $kernel. Boot the latest T2 kernel from Copr."
 
 # A crash kernel skips the driver's shutdown callback. A reservation cannot
 # grow after boot, so test it even when kdump has not loaded a kernel yet.
@@ -61,7 +61,7 @@ if [[ -f $runtime/active-uid && $(<"$runtime/active-uid") == "$macos_uid" &&
     printf 'Unlock Touch ID is already active.\n'
     exit 0
 fi
-[[ ! -d /sys/module/t2_sep_transport && ! -d /sys/module/$module && ! -e /dev/t2-aks ]] ||
+[[ ! -d /sys/module/$module && ! -e /dev/t2-aks ]] ||
     fail 'A Touch ID driver is already loaded. Restart Fedora before trying again.'
 
 sep_devices=()
