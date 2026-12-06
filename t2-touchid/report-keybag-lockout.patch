@@ -1,17 +1,26 @@
+diff --git a/t2-services/t2-touchid/daemon/main.rs b/t2-services/t2-touchid/daemon/main.rs
+index 19e6612..3f6f7fb 100644
 --- a/t2-services/t2-touchid/daemon/main.rs
 +++ b/t2-services/t2-touchid/daemon/main.rs
-@@ -61,17 +61,42 @@ const FINGER_LABELS: [&str; 10] = [
+@@ -61,17 +61,49 @@ const FINGER_LABELS: [&str; 10] = [
  const FIRST_MACOS_UID: u32 = 501;
  const LAST_MACOS_UID: u32 = 520;
- 
+
 +// Keep these masks aligned with the setup RPM's unlock helper.
 +const KNOWN_KEYBAG_STATE: u32 = 0x06ff;
 +const BLOCKED_KEYBAG_LOCK: u32 = 0x82;
 +const RECOVERABLE_KEYBAG_LOCK: u32 = 0x55;
++// The T2 has matched fingerprints with 0x10 and 0x11 set. A real lockout
++// can also leave fingerprints visible, as observed with 0x44 and 0x54.
++const KEYBAG_FLAGS_SEEN_WHILE_MATCHING: u32 = 0x11;
 +
-+fn can_unlock_keybag(state: u32) -> bool {
-+    state & (BLOCKED_KEYBAG_LOCK | !KNOWN_KEYBAG_STATE) == 0
-+        && state & RECOVERABLE_KEYBAG_LOCK != 0
++fn needs_unlock_notice(state: u32, inventory_empty: bool) -> bool {
++    let lock_flags = if inventory_empty {
++        RECOVERABLE_KEYBAG_LOCK
++    } else {
++        RECOVERABLE_KEYBAG_LOCK & !KEYBAG_FLAGS_SEEN_WHILE_MATCHING
++    };
++    state & (BLOCKED_KEYBAG_LOCK | !KNOWN_KEYBAG_STATE) == 0 && state & lock_flags != 0
 +}
 +
 +fn recovery_account() -> Option<u32> {
@@ -25,7 +34,7 @@
 +        .ok()
 +        .filter(|uid| (1..=999_999_999).contains(uid))
 +}
- 
+
  fn main() -> Result<()> {
      let config = config()?;
 +    // Activation restarts the bridge after loading the recovery transport.
@@ -44,7 +53,7 @@
      log(&format!(
          "watching {} for uid {} with flags {:#x}",
          config.socket,
-@@ -93,7 +118,15 @@ fn main() -> Result<()> {
+@@ -93,7 +125,15 @@ fn main() -> Result<()> {
              match Session::open(None, None) {
                  Ok(mut opened) => {
                      log("BiometricKit session open");
@@ -61,7 +70,7 @@
                      session = Some(opened);
                  }
                  Err(error) => {
-@@ -136,6 +169,7 @@ fn main() -> Result<()> {
+@@ -136,6 +176,7 @@ fn main() -> Result<()> {
          // the duration of one authentication attempt.
          if !fprint::device_is_open(&config.socket) {
              stages_set = false;
@@ -69,7 +78,7 @@
              prompt.set(State::Idle);
              sleep(IDLE_POLL);
              continue;
-@@ -149,16 +183,32 @@ fn main() -> Result<()> {
+@@ -149,16 +190,50 @@ fn main() -> Result<()> {
          // empty result is retried on every prompt instead of being cached
          // for the life of the session.
          if identities.is_empty() {
@@ -77,7 +86,7 @@
 +            (user_id, identities) =
 +                find_fingers(session.as_mut().unwrap(), user_id, recovery_uid.is_none());
          }
- 
+
 -        // One touch is enough: the finger is already enrolled in the SEP.
 -        // Sent once per opening; repeating it mid-enrolment resets its progress.
 -        if !stages_set {
@@ -87,16 +96,34 @@
 +            let sensor = session.as_mut().unwrap();
 +            if !reported_lockout && let Some(uid) = recovery_uid {
 +                match sensor.sks_lock_state(uid) {
-+                    Ok(state) if can_unlock_keybag(state) => {
-+                        log(&format!("T2 keybag locked; macOS password required; uid={uid}"));
-+                        reported_lockout = true;
++                    Ok(state) if needs_unlock_notice(state, true) => {
++                        // Ambiguous flags need a fresh, successful inventory read.
++                        let needs_password = if needs_unlock_notice(state, false) {
++                            true
++                        } else {
++                            match sensor.read_identities(uid) {
++                                Ok(found) => {
++                                    identities = found.to_vec();
++                                    identities.is_empty()
++                                }
++                                Err(error) if error.is::<std::io::Error>() => return Err(error),
++                                Err(error) => {
++                                    log(&format!("could not read the identity inventory for uid {uid}: {error:#}"));
++                                    false
++                                }
++                            }
++                        };
++                        if needs_password {
++                            log(&format!("T2 keybag locked; macOS password required; uid={uid}"));
++                            reported_lockout = true;
++                        }
 +                    }
 +                    // Reopen a dead connection even if there are no identities to match.
 +                    Err(error) if error.is::<std::io::Error>() => return Err(error),
 +                    _ => {}
 +                }
 +            }
- 
+
 -        if let Err(error) = serve(session.as_mut().unwrap(), &config, &identities, &mut prompt) {
 +            // One touch is enough: the finger is already enrolled in the SEP.
 +            // Sent once per opening; repeating it mid-enrolment resets its progress.
@@ -109,21 +136,32 @@
              log(&format!("attempt failed: {error:#}"));
              prompt.set(State::Failed);
              fprint::report_failure(&config.socket);
-@@ -168,9 +218,24 @@ fn main() -> Result<()> {
+@@ -168,9 +243,35 @@ fn main() -> Result<()> {
      }
  }
- 
+
 +#[cfg(test)]
 +mod tests {
-+    use super::can_unlock_keybag;
++    use super::needs_unlock_notice;
 +
 +    #[test]
 +    fn asks_for_password_only_for_recoverable_lockout() {
-+        for state in [0x01, 0x04, 0x10, 0x40, 0x0204] {
-+            assert!(can_unlock_keybag(state), "{state:#x}");
++        for state in [0x01, 0x04, 0x10, 0x15, 0x40, 0x0204] {
++            assert!(needs_unlock_notice(state, true), "{state:#x}");
 +        }
 +        for state in [0, 0x02, 0x06, 0x81, 0x0104, 0x0804] {
-+            assert!(!can_unlock_keybag(state), "{state:#x}");
++            assert!(!needs_unlock_notice(state, true), "{state:#x}");
++            assert!(!needs_unlock_notice(state, false), "{state:#x}");
++        }
++    }
++
++    #[test]
++    fn visible_fingers_disambiguate_lock_flags_seen_while_matching() {
++        for state in [0x10, 0x11] {
++            assert!(!needs_unlock_notice(state, false), "{state:#x}");
++        }
++        for state in [0x44, 0x54] {
++            assert!(needs_unlock_notice(state, false), "{state:#x}");
 +        }
 +    }
 +}
@@ -135,7 +173,7 @@
      let read = |session: &mut Session, uid: u32| -> Vec<Identity> {
          match session.read_identities(uid) {
              Ok(found) => found.to_vec(),
-@@ -182,7 +247,7 @@ fn find_fingers(session: &mut Session, configured: u32) -> (u32, Vec<Identity>)
+@@ -182,7 +283,7 @@ fn find_fingers(session: &mut Session, configured: u32) -> (u32, Vec<Identity>)
      };
      if configured != 0 {
          let found = read(session, configured);
@@ -144,3 +182,16 @@
              log(&format!("macOS uid {configured} has {} enrolled finger(s)", found.len()));
              return (configured, found);
          }
+diff --git a/t2-services/t2-touchid/protocols/t2-biometrickit/src/lib.rs b/t2-services/t2-touchid/protocols/t2-biometrickit/src/lib.rs
+index daabd6a..ef52229 100644
+--- a/t2-services/t2-touchid/protocols/t2-biometrickit/src/lib.rs
++++ b/t2-services/t2-touchid/protocols/t2-biometrickit/src/lib.rs
+@@ -103,7 +103,7 @@ impl Session {
+             &user_id.to_le_bytes(),
+             capacity,
+         )?;
+-        let records = proto::data(&reply).unwrap_or_default();
++        let records = proto::data(&reply)?;
+         ensure!(
+             records.len() % proto::IDENTITY_RECORD_SIZE == 0,
+             "malformed identity inventory: {} bytes",

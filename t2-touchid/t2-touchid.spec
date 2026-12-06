@@ -4,7 +4,7 @@
 
 Name:           t2-touchid
 Version:        0.1.0
-Release:        5%{?dist}
+Release:        6%{?dist}
 Summary:        Apple T2 Touch ID bridge for fprintd
 License:        GPL-3.0-or-later
 URL:            %{forgeurl}
@@ -123,3 +123,7 @@ fi
 %{_datadir}/kait2en/t2-touchid.conf
 %{_datadir}/selinux/packages/kait2en-t2-touchid.pp
 %{_prefix}/lib/NetworkManager/system-connections/t2-touchid.nmconnection
+
+%changelog
+* Sun Dec 06 2026 Raymont Qin <git@qincai.xyz> - 0.1.0-6
+- Avoid interpreting ambiguous keybag flags as a password lockout when fingerprints are visible.
